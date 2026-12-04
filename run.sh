@@ -1,0 +1,520 @@
+#!/usr/bin/env bash
+# Интерактивный запуск Ollama, Open WebUI, Codex, Playwright и SearXNG через docker/podman run.
+# НЕТ вызовов Docker Compose и НЕТ файла .env.
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CATALOG="$ROOT/models/catalog.tsv"
+SETTINGS="$ROOT/.runtime-settings"
+NETWORK=aiu7_net
+OLLAMA_NAME=aiu7_ollama
+WEBUI_NAME=aiu7_open_webui
+CODEX_NAME=aiu7_codex
+WEBUI_IMAGE=evgenzt/open-webui:latest
+BROWSER_IMAGE=evgenzt/playwright-mcp:latest
+SEARXNG_IMAGE=evgenzt/searxng:latest
+BROWSER_NAME=aiu7_browser
+SEARCH_NAME=aiu7_searxng
+BROWSER_ENDPOINT=http://aiu7_browser:8931/mcp
+SEARCH_ENDPOINT='http://aiu7_searxng:8080/search?q=<query>'
+SEARXNG_CACHE_VOLUME=aiu7_searxng_cache
+CODEX_IMAGE=evgenzt/codex:latest
+WEBUI_VOLUME=aiu7_webui_data
+CODEX_VOLUME=aiu7_codex_data
+
+mkdir -p "$SETTINGS"
+chmod 700 "$SETTINGS"
+
+IDS=(); TAGS=(); IMAGES=(); SIZES=()
+while IFS='|' read -r id tag image size; do
+  [[ -n "$id" ]] || continue
+  IDS+=("$id"); TAGS+=("$tag"); IMAGES+=("$image"); SIZES+=("$size")
+done < "$CATALOG"
+
+err() { printf 'Ошибка: %s\n' "$*" >&2; }
+note() { printf '\n%s\n' "$*"; }
+get_setting() {
+  local name="$1" fallback="$2" v=''
+  [[ -f "$SETTINGS/$name" ]] && IFS= read -r v < "$SETTINGS/$name" || true
+  printf '%s' "${v:-$fallback}"
+}
+save_setting() { printf '%s\n' "$2" > "$SETTINGS/$1"; chmod 600 "$SETTINGS/$1"; }
+ask() {
+  local question="$1" fallback="$2" answer=''
+  printf '%s [%s]: ' "$question" "$fallback" >&2
+  IFS= read -r answer || answer=''
+  printf '%s' "${answer:-$fallback}"
+}
+valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
+model_index() {
+  local desired="$1" n
+  for n in "${!IDS[@]}"; do
+    if [[ "$desired" == "${IDS[n]}" || "$desired" == "${TAGS[n]}" || "$desired" == "$((n+1))" ]]; then
+      printf '%s' "$n"; return 0
+    fi
+  done
+  return 1
+}
+choose_model() {
+  local n choice selected
+  note 'Выберите модель (каждая модель находится в своём Docker image):'
+  for n in "${!IDS[@]}"; do printf '  %d) %-51s %s\n' "$((n+1))" "${TAGS[n]}" "${SIZES[n]}"; done
+  selected="$(get_setting model qwen35-27b)"
+  choice="$(ask 'Номер или ID модели' "$selected")"
+  MODEL_INDEX="$(model_index "$choice")" || { err "Модель '$choice' не найдена"; exit 2; }
+  MODEL_ID="${IDS[MODEL_INDEX]}"
+  MODEL_TAG="${TAGS[MODEL_INDEX]}"
+  MODEL_IMAGE="${IMAGES[MODEL_INDEX]}"
+}
+validate_runtime() {
+  case "$1" in docker|podman) ;; *) err 'Движок должен быть docker или podman'; exit 2 ;; esac
+  command -v "$1" >/dev/null 2>&1 || { err "Команда '$1' не установлена"; exit 1; }
+  "$1" info >/dev/null 2>&1 || { err "Не удаётся подключиться к '$1': проверь daemon / podman machine"; exit 1; }
+}
+choose_parameters() {
+  local val fallback x
+  fallback=docker
+  command -v docker >/dev/null 2>&1 || fallback=podman
+  ENGINE="$(ask 'Движок (docker/podman)' "$(get_setting engine "$fallback")")"
+  validate_runtime "$ENGINE"
+  choose_model
+  GPU="$(ask 'Режим GPU (cpu/nvidia/mac-vulkan)' "$(get_setting gpu cpu)")"
+  case "$GPU" in cpu|nvidia|mac-vulkan) ;; *) err 'Режим: cpu, nvidia или mac-vulkan'; exit 2 ;; esac
+  if [[ "$GPU" == mac-vulkan ]]; then
+    printf '%s\n' 'ВНИМАНИЕ: Vulkan/Metal на Mac через krunkit экспериментален.' >&2
+  fi
+  HOST_BIND="$(ask 'Адрес Open WebUI (127.0.0.1/0.0.0.0)' "$(get_setting bind 127.0.0.1)")"
+  case "$HOST_BIND" in 127.0.0.1|0.0.0.0) ;; *) err 'Разрешены только 127.0.0.1 и 0.0.0.0'; exit 2 ;; esac
+  if [[ "$HOST_BIND" == 0.0.0.0 ]]; then
+    err 'Open WebUI будет доступен извне! Используй HTTPS, firewall и защиту регистрации.'
+    err 'Ollama API при этом останется только на 127.0.0.1.'
+    val="$(ask 'Подтвердить публикацию Open WebUI (yes/no)' no)"
+    [[ "$val" == yes ]] || { note 'Отменено. Рекомендуется 127.0.0.1.'; exit 0; }
+  fi
+  WEB_PORT="$(ask 'Порт Open WebUI на хосте' "$(get_setting web_port 3000)")"
+  OLLAMA_PORT="$(ask 'Порт Ollama на хосте' "$(get_setting ollama_port 11434)")"
+  valid_port "$WEB_PORT" && valid_port "$OLLAMA_PORT" || { err 'Порт должен быть числом от 1 до 65535'; exit 2; }
+  [[ "$WEB_PORT" != "$OLLAMA_PORT" ]] || { err 'Порты WebUI и Ollama должны различаться'; exit 2; }
+  WORKSPACE="$(ask 'Путь к папке НА КОМПЬЮТЕРЕ для Codex (монтируется в /workspace)' "$(get_setting workspace "$ROOT/workspace")")"
+  case "$WORKSPACE" in
+    '~') WORKSPACE="$HOME" ;;
+    '~/'*) WORKSPACE="$HOME/${WORKSPACE#\~/}" ;;
+    /*) ;;
+    *) WORKSPACE="$ROOT/$WORKSPACE" ;;
+  esac
+  # В отличие от named volumes, это именно пользовательская папка хоста.
+  # Не создавать её неявно: пользователь должен подтвердить новую папку.
+  if [[ ! -d "$WORKSPACE" ]]; then
+    val="$(ask "Папки '$WORKSPACE' пока нет. Создать её? (yes/no)" no)"
+    [[ "$val" == yes ]] || { err 'Укажи существующую папку для Codex'; exit 2; }
+    mkdir -p -- "$WORKSPACE"
+  fi
+  WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
+  printf '  Привязка каталога Codex: %s  ->  /workspace (чтение/запись)\n' "$WORKSPACE" >&2
+  if [[ "$ENGINE" == podman && "$(uname -s)" == Darwin ]]; then
+    printf '%s\n' '  Podman machine: путь должен быть доступен внутри виртуальной машины (общий каталог macOS).' >&2
+  fi
+  CODEX_ENABLED="$(ask 'Запускать контейнер Codex (yes/no)' "$(get_setting codex yes)")"
+  case "$CODEX_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
+  SEARCH_ENABLED="$(ask 'Включить интернет-поиск SearXNG (yes/no)' "$(get_setting search yes)")"
+  case "$SEARCH_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
+  BROWSER_ENABLED="$(ask 'Запустить отдельный Headless Browser / Playwright MCP (yes/no)' "$(get_setting browser yes)")"
+  case "$BROWSER_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
+  if [[ "$BROWSER_ENABLED" == yes && "$CODEX_ENABLED" == yes ]]; then
+    CODEX_BROWSER="$(ask 'Подключить Playwright MCP к Codex автоматически? (yes/no)' "$(get_setting codex_browser yes)")"
+    case "$CODEX_BROWSER" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
+  else
+    CODEX_BROWSER=no
+  fi
+  note 'Итоговые параметры:'
+  printf '  Движок: %s\n  Модель: %s\n  Образ: %s\n  GPU: %s\n  WebUI: http://%s:%s\n  Ollama: http://127.0.0.1:%s\n  Папка Codex (host -> container): %s -> /workspace (rw)\n  Codex: %s\n  SearXNG: %s\n  Headless Browser: %s\n  Codex + MCP: %s\n' \
+    "$ENGINE" "$MODEL_TAG" "$MODEL_IMAGE" "$GPU" "$HOST_BIND" "$WEB_PORT" "$OLLAMA_PORT" "$WORKSPACE" "$CODEX_ENABLED" "$SEARCH_ENABLED" "$BROWSER_ENABLED" "$CODEX_BROWSER"
+  val="$(ask 'Запустить / обновить контейнеры? (yes/no)' 'yes')"
+  [[ "$val" == yes ]] || { note 'Отменено. Контейнеры не изменены.'; exit 0; }
+  save_setting engine "$ENGINE"
+  save_setting model "$MODEL_ID"
+  save_setting gpu "$GPU"
+  save_setting bind "$HOST_BIND"
+  save_setting web_port "$WEB_PORT"
+  save_setting ollama_port "$OLLAMA_PORT"
+  save_setting workspace "$WORKSPACE"
+  save_setting codex "$CODEX_ENABLED"
+  save_setting search "$SEARCH_ENABLED"
+  save_setting browser "$BROWSER_ENABLED"
+  save_setting codex_browser "$CODEX_BROWSER"
+}
+load_saved() {
+  ENGINE="$(get_setting engine docker)"
+  validate_runtime "$ENGINE"
+  MODEL_ID="$(get_setting model qwen35-27b)"
+  MODEL_INDEX="$(model_index "$MODEL_ID")" || { err 'Неизвестный сохранённый ID модели'; exit 2; }
+  MODEL_TAG="${TAGS[MODEL_INDEX]}"
+  MODEL_IMAGE="${IMAGES[MODEL_INDEX]}"
+  GPU="$(get_setting gpu cpu)"
+  HOST_BIND="$(get_setting bind 127.0.0.1)"
+  WEB_PORT="$(get_setting web_port 3000)"
+  OLLAMA_PORT="$(get_setting ollama_port 11434)"
+  WORKSPACE="$(get_setting workspace "$ROOT/workspace")"
+  CODEX_ENABLED="$(get_setting codex yes)"
+  SEARCH_ENABLED="$(get_setting search yes)"
+  BROWSER_ENABLED="$(get_setting browser yes)"
+  CODEX_BROWSER="$(get_setting codex_browser yes)"
+}
+image_present() { "$ENGINE" image inspect "$1" >/dev/null 2>&1; }
+ensure_model_image() {
+  image_present "$MODEL_IMAGE" && return 0
+  note "Образ модели отсутствует локально: $MODEL_IMAGE"
+  local answer
+  answer="$(ask 'Действие (build/pull/cancel)' build)"
+  case "$answer" in
+    build)
+      note 'Скачивание весов происходит при сборке, модель сохраняется В СЛОЯХ образа.'
+      "$ENGINE" build -f "$ROOT/Dockerfile.ollama" \
+        --build-arg "MODEL=$MODEL_TAG" -t "$MODEL_IMAGE" "$ROOT"
+      ;;
+    pull) "$ENGINE" pull "$MODEL_IMAGE" ;;
+    cancel) exit 0 ;;
+    *) err 'Допустимо: build/pull/cancel'; exit 2 ;;
+  esac
+  image_present "$MODEL_IMAGE" || { err "Образ $MODEL_IMAGE не найден после операции"; exit 1; }
+}
+ensure_codex_image() {
+  [[ "$CODEX_ENABLED" == yes ]] || return 0
+  image_present "$CODEX_IMAGE" && return 0
+  note "Образ Codex отсутствует: $CODEX_IMAGE"
+  local answer
+  answer="$(ask 'Собрать Codex или скачать? (build/pull/cancel)' build)"
+  case "$answer" in
+    build) "$ENGINE" build -f "$ROOT/Dockerfile.codex" -t "$CODEX_IMAGE" "$ROOT" ;;
+    pull) "$ENGINE" pull "$CODEX_IMAGE" ;;
+    cancel) exit 0 ;;
+    *) err 'Допустимо: build/pull/cancel'; exit 2 ;;
+  esac
+  image_present "$CODEX_IMAGE" || { err 'Образ Codex не найден'; exit 1; }
+}
+ensure_optional_image() {
+  local image="$1" file="$2" answer
+  image_present "$image" && return 0
+  note "Образ отсутствует: $image"
+  answer="$(ask 'Действие (build/pull/cancel)' build)"
+  case "$answer" in
+    build) "$ENGINE" build -f "$ROOT/$file" -t "$image" "$ROOT" ;;
+    pull) "$ENGINE" pull "$image" ;;
+    cancel) exit 0 ;;
+    *) err 'Допустимо: build/pull/cancel'; exit 2 ;;
+  esac
+  image_present "$image" || { err "После операции образ не найден: $image"; return 1; }
+}
+ensure_webui_image() { ensure_optional_image "$WEBUI_IMAGE" Dockerfile.webui; }
+ensure_browser_image() { [[ "$BROWSER_ENABLED" != yes ]] || ensure_optional_image "$BROWSER_IMAGE" Dockerfile.browser; }
+ensure_search_image() { [[ "$SEARCH_ENABLED" != yes ]] || ensure_optional_image "$SEARXNG_IMAGE" Dockerfile.searxng; }
+ensure_secret() {
+  local name="$1" value
+  if [[ -s "$SETTINGS/$name" ]]; then return 0; fi
+  if command -v openssl >/dev/null 2>&1; then
+    value="$(openssl rand -hex 32)"
+  elif command -v python3 >/dev/null 2>&1; then
+    value="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  else
+    err 'Для генерации секретных ключей необходим openssl или python3'; return 1
+  fi
+  save_setting "$name" "$value"
+}
+exists_container() { "$ENGINE" container inspect "$1" >/dev/null 2>&1; }
+remove_container() {
+  if exists_container "$1"; then
+    note "Удаление прежнего контейнера: $1 (данные в volumes сохраняются)"
+    "$ENGINE" rm -f "$1" >/dev/null
+  fi
+}
+prepare_storage() {
+  "$ENGINE" network inspect "$NETWORK" >/dev/null 2>&1 || "$ENGINE" network create "$NETWORK" >/dev/null
+  "$ENGINE" volume inspect "$WEBUI_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$WEBUI_VOLUME" >/dev/null
+  "$ENGINE" volume inspect "$CODEX_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$CODEX_VOLUME" >/dev/null
+  if [[ "$SEARCH_ENABLED" == yes ]]; then
+    "$ENGINE" volume inspect "$SEARXNG_CACHE_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$SEARXNG_CACHE_VOLUME" >/dev/null
+  fi
+}
+run_ollama() {
+  local gpu_args=()
+  case "$GPU" in
+    cpu) ;;
+    nvidia)
+      if [[ "$ENGINE" == docker ]]; then gpu_args=(--gpus all)
+      else gpu_args=(--device nvidia.com/gpu=all); fi
+      ;;
+    mac-vulkan)
+      gpu_args=(--device /dev/dri:/dev/dri -e OLLAMA_VULKAN=1)
+      ;;
+    *) err 'Недопустимый GPU'; return 2 ;;
+  esac
+  "$ENGINE" run -d \
+    --name "$OLLAMA_NAME" \
+    --network "$NETWORK" --network-alias ollama \
+    --restart unless-stopped \
+    --label ai-universal-7=true \
+    -p "127.0.0.1:${OLLAMA_PORT}:11434" \
+    -e OLLAMA_HOST=0.0.0.0:11434 \
+    -e OLLAMA_MODELS=/opt/ollama/models \
+    -e OLLAMA_MAX_LOADED_MODELS=1 \
+    -e OLLAMA_NUM_PARALLEL=1 \
+    -e OLLAMA_CONTEXT_LENGTH=8192 \
+    --health-cmd 'ollama list >/dev/null 2>&1 || exit 1' \
+    --health-interval 20s \
+    "${gpu_args[@]}" "$MODEL_IMAGE" >/dev/null
+}
+wait_ollama() {
+  local n
+  for ((n=1; n<=90; n++)); do
+    if "$ENGINE" exec "$OLLAMA_NAME" ollama list >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  err 'Ollama не стала доступной за время проверки. Последние логи:'
+  "$ENGINE" logs --tail 60 "$OLLAMA_NAME" >&2 || true
+  return 1
+}
+run_webui() {
+  local web_search_args=()
+  if [[ "$SEARCH_ENABLED" == yes ]]; then
+    web_search_args=(
+      -e ENABLE_WEB_SEARCH=true
+      -e WEB_SEARCH_ENGINE=searxng
+      -e "SEARXNG_QUERY_URL=$SEARCH_ENDPOINT"
+    )
+  fi
+  "$ENGINE" run -d \
+    --name "$WEBUI_NAME" \
+    --network "$NETWORK" \
+    --restart unless-stopped \
+    --label ai-universal-7=true \
+    -p "${HOST_BIND}:${WEB_PORT}:8080" \
+    -e OLLAMA_BASE_URL=http://ollama:11434 \
+    -e WEBUI_AUTH=true \
+    -e ENABLE_TOOL_SERVERS=true \
+    -e "WEBUI_SECRET_KEY=$(get_setting webui_secret '')" \
+    "${web_search_args[@]}" \
+    -v "$WEBUI_VOLUME:/app/backend/data" \
+    "$WEBUI_IMAGE" >/dev/null
+}
+run_browser() {
+  "$ENGINE" run -d \
+    --name "$BROWSER_NAME" \
+    --network "$NETWORK" \
+    --restart unless-stopped \
+    --label ai-universal-7=true \
+    --init \
+    --cap-drop ALL \
+    --security-opt no-new-privileges \
+    --pids-limit 256 \
+    --shm-size 512m \
+    --entrypoint node \
+    "$BROWSER_IMAGE" \
+    /app/cli.js \
+    --headless --browser chromium --no-sandbox \
+    --port 8931 --host 0.0.0.0 \
+    --allowed-hosts aiu7_browser >/dev/null
+}
+run_search() {
+  "$ENGINE" run -d \
+    --name "$SEARCH_NAME" \
+    --network "$NETWORK" \
+    --restart unless-stopped \
+    --label ai-universal-7=true \
+    -e "SEARXNG_SECRET=$(get_setting searxng_secret '')" \
+    -v "$ROOT/searxng/settings.yml:/etc/searxng/settings.yml:ro" \
+    -v "$SEARXNG_CACHE_VOLUME:/var/cache/searxng" \
+    "$SEARXNG_IMAGE" >/dev/null
+}
+configure_codex_browser() {
+  [[ "$CODEX_ENABLED" == yes ]] || return 0
+  if [[ "$BROWSER_ENABLED" == yes && "$CODEX_BROWSER" == yes ]]; then
+    if "$ENGINE" exec "$CODEX_NAME" codex mcp add playwright --url "$BROWSER_ENDPOINT"; then
+      note "Codex MCP подключён: $BROWSER_ENDPOINT"
+    else
+      err 'Не удалось автоматически подключить Playwright к Codex. См. README.'
+    fi
+  else
+    "$ENGINE" exec "$CODEX_NAME" codex mcp remove playwright >/dev/null 2>&1 || true
+  fi
+}
+run_codex() {
+  [[ "$CODEX_ENABLED" == yes ]] || return 0
+  "$ENGINE" run -d \
+    --name "$CODEX_NAME" \
+    --network "$NETWORK" \
+    --restart unless-stopped \
+    --label ai-universal-7=true \
+    --workdir /workspace \
+    -e CODEX_HOME=/home/node/.codex \
+    -v "$CODEX_VOLUME:/home/node/.codex" \
+    --mount "type=bind,source=${WORKSPACE},target=/workspace" \
+    "$CODEX_IMAGE" sleep infinity >/dev/null
+}
+start_stack() {
+  ensure_model_image
+  ensure_codex_image
+  ensure_webui_image
+  ensure_browser_image
+  ensure_search_image
+  ensure_secret webui_secret
+  if [[ "$SEARCH_ENABLED" == yes ]]; then ensure_secret searxng_secret; fi
+  prepare_storage
+  # Образ Ollama содержит только выбранную модель, никаких model volumes.
+  remove_container "$CODEX_NAME"
+  remove_container "$WEBUI_NAME"
+  remove_container "$OLLAMA_NAME"
+  remove_container "$BROWSER_NAME"
+  remove_container "$SEARCH_NAME"
+  if [[ "$SEARCH_ENABLED" == yes ]]; then
+    note 'Запуск отдельного контейнера SearXNG...'
+    run_search
+  fi
+  if [[ "$BROWSER_ENABLED" == yes ]]; then
+    note 'Запуск отдельного контейнера Playwright MCP Headless Browser...'
+    run_browser
+  fi
+  note 'Запуск Ollama...'
+  run_ollama
+  wait_ollama || exit 1
+  note 'Запуск Open WebUI...'
+  run_webui
+  if [[ "$CODEX_ENABLED" == yes ]]; then
+    note 'Запуск контейнера Codex...'
+    run_codex
+    configure_codex_browser
+  fi
+  note "Готово! WebUI: http://$HOST_BIND:$WEB_PORT"
+  printf 'API Ollama: http://127.0.0.1:%s\n' "$OLLAMA_PORT"
+  if [[ "$CODEX_ENABLED" == yes ]]; then printf 'Codex: ./run.sh --codex\n'; fi
+  printf 'Модель: %s\n' "$MODEL_TAG"
+  if [[ "$BROWSER_ENABLED" == yes ]]; then
+    printf 'MCP Playwright (внутри Docker/Podman-сети): %s\n' "$BROWSER_ENDPOINT"
+    printf 'Для Open WebUI: Admin Settings -> Integrations -> External Tool Servers -> MCP (Streamable HTTP).\n'
+  fi
+  if [[ "$SEARCH_ENABLED" == yes ]]; then
+    printf 'SearXNG (внутри сети): %s\n' "$SEARCH_ENDPOINT"
+  fi
+  "$ENGINE" ps --filter label=ai-universal-7=true --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}' || true
+}
+stop_stack() {
+  load_saved
+  remove_container "$CODEX_NAME"
+  remove_container "$WEBUI_NAME"
+  remove_container "$OLLAMA_NAME"
+  remove_container "$BROWSER_NAME"
+  remove_container "$SEARCH_NAME"
+  note 'Контейнеры остановлены и удалены; named volumes и Docker images сохранены.'
+}
+status_stack() {
+  load_saved
+  note "Текущая модель по настройкам: $MODEL_TAG"
+  "$ENGINE" ps -a --filter label=ai-universal-7=true --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
+}
+interactive_codex() {
+  load_saved
+  exists_container "$CODEX_NAME" || { err 'Codex не запущен. Сначала ./run.sh'; exit 1; }
+  "$ENGINE" exec -it "$CODEX_NAME" codex -m "$MODEL_TAG" "$@"
+}
+switch_model() {
+  local id="${1:-}" index old_id old_tag old_image
+  index="$(model_index "$id")" || { err "Модель '$id' не найдена"; return 2; }
+  load_saved
+  old_id="$MODEL_ID"
+  old_tag="$MODEL_TAG"
+  old_image="$MODEL_IMAGE"
+  MODEL_ID="${IDS[index]}"
+  MODEL_TAG="${TAGS[index]}"
+  MODEL_IMAGE="${IMAGES[index]}"
+  if [[ "$MODEL_ID" == "$old_id" ]]; then
+    note "Уже выбрана модель: $MODEL_TAG"; return 0
+  fi
+  if ! exists_container "$OLLAMA_NAME"; then
+    save_setting model "$MODEL_ID"
+    note "Сохранена модель $MODEL_TAG. Для запуска: ./run.sh"
+    return 0
+  fi
+  ensure_model_image
+  note "Переключение $old_tag => $MODEL_TAG. Перезапускается только Ollama."
+  remove_container "$OLLAMA_NAME"
+  if run_ollama && wait_ollama; then
+    save_setting model "$MODEL_ID"
+    note "Переключено: $MODEL_TAG. Контейнеры WebUI и Codex сохранены."
+    return 0
+  fi
+  err 'Новая Ollama не запустилась. Возвращаем прежнюю модель.'
+  remove_container "$OLLAMA_NAME"
+  MODEL_ID="$old_id"
+  MODEL_TAG="$old_tag"
+  MODEL_IMAGE="$old_image"
+  if run_ollama && wait_ollama; then
+    note "Восстановлена прежняя модель: $old_tag"
+  else
+    err 'Не удалось восстановить Ollama. Проверь логи через ./run.sh --logs ollama'
+  fi
+  return 1
+}
+check_stack() {
+  load_saved
+  exists_container "$OLLAMA_NAME" || { err 'Ollama ещё не запущена'; return 1; }
+  "$ENGINE" exec "$OLLAMA_NAME" ollama list
+  "$ENGINE" exec "$OLLAMA_NAME" ollama show "$MODEL_TAG" >/dev/null
+  note "Проверено: $MODEL_TAG"
+}
+show_logs() {
+  local component="${1:-ollama}" name
+  load_saved
+  case "$component" in
+    ollama) name="$OLLAMA_NAME" ;;
+    webui) name="$WEBUI_NAME" ;;
+    codex) name="$CODEX_NAME" ;;
+    browser) name="$BROWSER_NAME" ;;
+    searxng|search) name="$SEARCH_NAME" ;;
+    *) err 'Логи: ollama|webui|codex|browser|searxng'; return 2 ;;
+  esac
+  "$ENGINE" logs --tail 100 "$name"
+}
+update_codex_config() {
+  load_saved
+  exists_container "$CODEX_NAME" || { err 'Контейнер Codex ещё не запущен'; return 1; }
+  "$ENGINE" exec --user root "$CODEX_NAME" sh -ec \
+    'cp /opt/codex/config.toml /home/node/.codex/config.toml; chown node:node /home/node/.codex/config.toml; chmod 600 /home/node/.codex/config.toml'
+  note 'Конфигурация Codex обновлена в постоянном Docker volume.'
+}
+
+list_models() {
+  local i
+  for i in "${!IDS[@]}"; do printf '%-3s %-32s %-58s %s\n' "$((i+1))" "${IDS[i]}" "${TAGS[i]}" "${SIZES[i]}"; done
+}
+help_text() {
+  cat <<'HELP'
+./run.sh                          — интерактивный выбор и запуск docker/podman run
+./run.sh --list                   — семь моделей и их ID
+./run.sh --switch MODEL_ID        — сменить модель, не перезапуская WebUI/Codex
+./run.sh --codex [ARGS...]        — открыть Codex с выбранной моделью
+./run.sh --status                 — состояние контейнеров
+./run.sh --check                  — проверить Ollama и активную модель
+./run.sh --logs [ollama|webui|codex|browser|searxng] — последние логи
+./run.sh --stop                   — остановить контейнеры, сохранив образы и volumes
+./build.sh                        — собрать ВСЕ 11 отдельных образов
+./build.sh --model ID             — собрать только выбранную модель
+./build.sh --multiarch            — ARM64+AMD64, публикация в Docker Hub
+./run.sh --update-codex-config   — обновить config.toml в named volume
+./run.sh --help                   — помощь
+HELP
+}
+main() {
+  case "${1:-}" in
+    ''|--start) choose_parameters; start_stack ;;
+    --codex) shift; interactive_codex "$@" ;;
+    --status) status_stack ;;
+    --stop) stop_stack ;;
+    --list) list_models ;;
+    --switch) shift; switch_model "${1:-}" ;;
+    --check) check_stack ;;
+    --logs) shift; show_logs "${1:-ollama}" ;;
+    --update-codex-config) update_codex_config ;;
+    --help|-h) help_text ;;
+    *) err "Неизвестный параметр: $1"; help_text; exit 2 ;;
+  esac
+}
+main "$@"

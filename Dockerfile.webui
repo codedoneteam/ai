@@ -1,0 +1,4 @@
+# syntax=docker/dockerfile:1
+# Отдельный образ пользовательского интерфейса.
+FROM ghcr.io/open-webui/open-webui:main-slim
+LABEL org.opencontainers.image.title="AI Universal Open WebUI"

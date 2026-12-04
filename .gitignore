@@ -1,0 +1,6 @@
+# Частные настройки run.sh, ключи и секреты — НЕ попадать в git.
+.runtime-settings/
+workspace/*
+!workspace/.gitkeep
+*.log
+.DS_Store

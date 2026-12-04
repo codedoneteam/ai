@@ -1,0 +1,5 @@
+# syntax=docker/dockerfile:1
+# Отдельный браузерный MCP-сервис. Никаких моделей, Codex или WebUI внутри.
+FROM mcr.microsoft.com/playwright/mcp:latest
+LABEL org.opencontainers.image.title="AI Universal Playwright MCP browser"
+EXPOSE 8931

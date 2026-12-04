@@ -1,0 +1,7 @@
+.git
+.gitignore
+.runtime-settings/
+workspace/
+README.md
+GOOGLE_CLOUD_DEPLOY_RU.md
+*.zip

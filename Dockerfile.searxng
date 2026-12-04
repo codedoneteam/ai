@@ -1,0 +1,4 @@
+# syntax=docker/dockerfile:1
+# Самостоятельный поисковый движок: используется только при включённом поиске.
+FROM docker.io/searxng/searxng:latest
+LABEL org.opencontainers.image.title="AI Universal SearXNG"
