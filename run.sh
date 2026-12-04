@@ -193,10 +193,10 @@ ensure_codex_image() {
   image_present "$CODEX_IMAGE" || { err 'Образ Codex не найден'; exit 1; }
 }
 ensure_optional_image() {
-  local image="$1" file="$2" answer
+  local image="$1" file="$2" default_action="${3:-build}" answer
   image_present "$image" && return 0
   note "Образ отсутствует: $image"
-  answer="$(ask 'Действие (build/pull/cancel)' build)"
+  answer="$(ask 'Действие (build/pull/cancel)' "$default_action")"
   case "$answer" in
     build) "$ENGINE" build -f "$ROOT/$file" -t "$image" "$ROOT" ;;
     pull) "$ENGINE" pull "$image" ;;
@@ -205,7 +205,7 @@ ensure_optional_image() {
   esac
   image_present "$image" || { err "После операции образ не найден: $image"; return 1; }
 }
-ensure_webui_image() { ensure_optional_image "$WEBUI_IMAGE" Dockerfile.webui; }
+ensure_webui_image() { ensure_optional_image "$WEBUI_IMAGE" Dockerfile.webui pull; }
 ensure_browser_image() { [[ "$BROWSER_ENABLED" != yes ]] || ensure_optional_image "$BROWSER_IMAGE" Dockerfile.browser; }
 ensure_search_image() { [[ "$SEARCH_ENABLED" != yes ]] || ensure_optional_image "$SEARXNG_IMAGE" Dockerfile.searxng; }
 ensure_secret() {

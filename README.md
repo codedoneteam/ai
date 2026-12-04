@@ -12,6 +12,8 @@ chmod +x build.sh run.sh
 
 Для Mac M1 с Podman: `./build.sh --engine podman`, затем выбери `podman` в `./run.sh`. Можно собрать только нужную модель: `./build.sh --model qwen35-9b` и `./build.sh --services`.
 
+Для публикации сервисов через `./build.sh --services --multiarch` нужны Docker Buildx и Skopeo. Skopeo копирует `ghcr.io/open-webui/open-webui:main-slim` в `evgenzt/open-webui:latest` с сохранением исходных манифестов и слоёв. Для записи в Docker Hub выполни `skopeo login docker.io`, если Skopeo не находит сохранённые учётные данные Docker.
+
 ## Папка Codex на компьютере
 
 При запуске **`./run.sh`** введи путь к локальному каталогу, например `/Users/username/Projects` на Mac или `/home/username/projects` на Linux. Скрипт спросит подтверждение перед созданием новой папки, сохранит путь в `.runtime-settings/` и смонтирует её в контейнер Codex:

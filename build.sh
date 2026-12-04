@@ -45,6 +45,9 @@ command -v "$ENGINE" >/dev/null 2>&1 || { echo "Не найдена команд
 "$ENGINE" info >/dev/null 2>&1 || { echo "Не работает $ENGINE daemon / VM" >&2; exit 1; }
 if [[ "$MULTIARCH" == yes ]]; then
   docker buildx version >/dev/null 2>&1 || { echo 'Требуется Docker Buildx'; exit 1; }
+  if [[ "$TARGET" == all || "$TARGET" == services ]]; then
+    command -v skopeo >/dev/null 2>&1 || { echo 'Для копирования Open WebUI требуется skopeo.' >&2; exit 1; }
+  fi
 fi
 
 build_image() {
@@ -54,9 +57,9 @@ build_image() {
   echo "Сборка: $image ${model:+(модель: $model)}"
   if [[ "$MULTIARCH" == yes ]]; then
     docker buildx build --platform linux/amd64,linux/arm64 --progress plain --push \
-      -f "$ROOT/$file" "${args[@]}" -t "$image" "$ROOT"
+      -f "$ROOT/$file" ${args[@]+"${args[@]}"} -t "$image" "$ROOT"
   else
-    "$ENGINE" build -f "$ROOT/$file" "${args[@]}" -t "$image" "$ROOT"
+    "$ENGINE" build -f "$ROOT/$file" ${args[@]+"${args[@]}"} -t "$image" "$ROOT"
     if [[ "$PUSH" == yes ]]; then "$ENGINE" push "$image"; fi
   fi
 }
@@ -85,7 +88,12 @@ else
   fi
   if [[ "$TARGET" == all || "$TARGET" == services ]]; then
     build_image evgenzt/codex:latest Dockerfile.codex
-    build_image evgenzt/open-webui:latest Dockerfile.webui
+    if [[ "$MULTIARCH" == yes ]]; then
+      skopeo copy --all --preserve-digests \
+        docker://ghcr.io/open-webui/open-webui:main-slim docker://docker.io/evgenzt/open-webui:latest
+    else
+      build_image evgenzt/open-webui:latest Dockerfile.webui
+    fi
     build_image evgenzt/playwright-mcp:latest Dockerfile.browser
     build_image evgenzt/searxng:latest Dockerfile.searxng
   fi

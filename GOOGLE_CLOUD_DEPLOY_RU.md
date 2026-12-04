@@ -122,13 +122,15 @@ docker login --username evgenzt
 ./build.sh --services
 ```
 
-Для единого multiarch тега ARM64+AMD64 на VM с Buildx (потребуются QEMU binfmt и права публикации):
+Для публикации под ARM64 и AMD64 на VM понадобятся Buildx, QEMU binfmt и права записи в Docker Hub. Skopeo копирует готовый мультиплатформенный образ Open WebUI с сохранением digest.
 
 ```bash
 docker run --privileged --rm tonistiigi/binfmt --install arm64
 docker buildx create --name ai-multi --driver docker-container --use
 docker buildx inspect --bootstrap
 docker login --username evgenzt
+sudo apt-get install -y skopeo
+skopeo login --username evgenzt docker.io
 ./build.sh --multiarch
 ```
 
