@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Создаёт 11 РАЗДЕЛЬНЫХ образов: 7 моделей Ollama + Codex + WebUI + Browser + SearXNG.
+# Создаёт 12 РАЗДЕЛЬНЫХ образов: 7 моделей Ollama + embeddings + Codex + WebUI + Browser + SearXNG.
 # Никогда не загружает модели в Docker volume; каждый образ Ollama содержит только один весовой набор.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,10 +12,10 @@ ONE_MODEL=''
 
 usage() {
   cat <<'HELP'
-./build.sh                         собрать все 11 образов локально
+./build.sh                         собрать все 12 образов локально
 ./build.sh --engine podman         собрать все образы через Podman на Mac M1
 ./build.sh --models                собрать только 7 модельных образов Ollama
-./build.sh --services              собрать Codex, WebUI, Playwright MCP, SearXNG
+./build.sh --services              собрать embeddings, Codex, WebUI, Playwright MCP, SearXNG
 ./build.sh --model gpt-oss-20b     собрать ровно 1 модель
 ./build.sh --multiarch             Docker Buildx: linux/amd64+arm64, сразу --push в реестр
 ./build.sh --push                  публикация локально собранных образов в реестр
@@ -45,9 +45,6 @@ command -v "$ENGINE" >/dev/null 2>&1 || { echo "Не найдена команд
 "$ENGINE" info >/dev/null 2>&1 || { echo "Не работает $ENGINE daemon / VM" >&2; exit 1; }
 if [[ "$MULTIARCH" == yes ]]; then
   docker buildx version >/dev/null 2>&1 || { echo 'Требуется Docker Buildx'; exit 1; }
-  if [[ "$TARGET" == all || "$TARGET" == services ]]; then
-    command -v skopeo >/dev/null 2>&1 || { echo 'Для копирования Open WebUI требуется skopeo.' >&2; exit 1; }
-  fi
 fi
 
 build_image() {
@@ -88,12 +85,8 @@ else
   fi
   if [[ "$TARGET" == all || "$TARGET" == services ]]; then
     build_image evgenzt/codex:latest Dockerfile.codex
-    if [[ "$MULTIARCH" == yes ]]; then
-      skopeo copy --all --preserve-digests \
-        docker://ghcr.io/open-webui/open-webui:main-slim docker://docker.io/evgenzt/open-webui:latest
-    else
-      build_image evgenzt/open-webui:latest Dockerfile.webui
-    fi
+    build_image evgenzt/open-webui:latest Dockerfile.webui
+    build_image evgenzt/ollama-embeddings:latest Dockerfile.ollama nomic-embed-text
     build_image evgenzt/playwright-mcp:latest Dockerfile.browser
     build_image evgenzt/searxng:latest Dockerfile.searxng
   fi

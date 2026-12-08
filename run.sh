@@ -8,6 +8,9 @@ CATALOG="$ROOT/models/catalog.tsv"
 SETTINGS="$ROOT/.runtime-settings"
 NETWORK=aiu7_net
 OLLAMA_NAME=aiu7_ollama
+EMBEDDINGS_NAME=aiu7_embeddings
+EMBEDDINGS_IMAGE=evgenzt/ollama-embeddings:latest
+EMBEDDINGS_MODEL=nomic-embed-text
 WEBUI_NAME=aiu7_open_webui
 CODEX_NAME=aiu7_codex
 WEBUI_IMAGE=evgenzt/open-webui:latest
@@ -71,6 +74,14 @@ validate_runtime() {
   command -v "$1" >/dev/null 2>&1 || { err "Команда '$1' не установлена"; exit 1; }
   "$1" info >/dev/null 2>&1 || { err "Не удаётся подключиться к '$1': проверь daemon / podman machine"; exit 1; }
 }
+apply_saved_model_image() {
+  local override override_model
+  override="$(get_setting model_image_override '')"
+  override_model="$(get_setting model_image_override_model '')"
+  if [[ -n "$override" && "$MODEL_ID" == "$override_model" && "$GPU" == mac-vulkan ]]; then
+    MODEL_IMAGE="$override"
+  fi
+}
 choose_parameters() {
   local val fallback x
   fallback=docker
@@ -80,21 +91,31 @@ choose_parameters() {
   choose_model
   GPU="$(ask 'Режим GPU (cpu/nvidia/mac-vulkan)' "$(get_setting gpu cpu)")"
   case "$GPU" in cpu|nvidia|mac-vulkan) ;; *) err 'Режим: cpu, nvidia или mac-vulkan'; exit 2 ;; esac
+  apply_saved_model_image
   if [[ "$GPU" == mac-vulkan ]]; then
     printf '%s\n' 'ВНИМАНИЕ: Vulkan/Metal на Mac через krunkit экспериментален.' >&2
   fi
-  HOST_BIND="$(ask 'Адрес Open WebUI (127.0.0.1/0.0.0.0)' "$(get_setting bind 127.0.0.1)")"
-  case "$HOST_BIND" in 127.0.0.1|0.0.0.0) ;; *) err 'Разрешены только 127.0.0.1 и 0.0.0.0'; exit 2 ;; esac
-  if [[ "$HOST_BIND" == 0.0.0.0 ]]; then
-    err 'Open WebUI будет доступен извне! Используй HTTPS, firewall и защиту регистрации.'
-    err 'Ollama API при этом останется только на 127.0.0.1.'
-    val="$(ask 'Подтвердить публикацию Open WebUI (yes/no)' no)"
-    [[ "$val" == yes ]] || { note 'Отменено. Рекомендуется 127.0.0.1.'; exit 0; }
+  WEBUI_ENABLED="$(ask 'Запускать Open WebUI (yes/no)' "$(get_setting webui yes)")"
+  case "$WEBUI_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
+  HOST_BIND="$(get_setting bind 127.0.0.1)"
+  WEB_PORT="$(get_setting web_port 3000)"
+  if [[ "$WEBUI_ENABLED" == yes ]]; then
+    HOST_BIND="$(ask 'Адрес Open WebUI (127.0.0.1/0.0.0)' "$HOST_BIND")"
+    case "$HOST_BIND" in 127.0.0.1|0.0.0.0) ;; *) err 'Разрешены только 127.0.0.1 и 0.0.0.0'; exit 2 ;; esac
+    if [[ "$HOST_BIND" == 0.0.0.0 ]]; then
+      err 'Open WebUI будет доступен извне! Используй HTTPS, firewall и защиту регистрации.'
+      err 'Ollama API при этом останется только на 127.0.0.1.'
+      val="$(ask 'Подтвердить публикацию Open WebUI (yes/no)' no)"
+      [[ "$val" == yes ]] || { note 'Отменено. Рекомендуется 127.0.0.1.'; exit 0; }
+    fi
+    WEB_PORT="$(ask 'Порт Open WebUI на хосте' "$WEB_PORT")"
+    valid_port "$WEB_PORT" || { err 'Порт должен быть числом от 1 до 65535'; exit 2; }
   fi
-  WEB_PORT="$(ask 'Порт Open WebUI на хосте' "$(get_setting web_port 3000)")"
   OLLAMA_PORT="$(ask 'Порт Ollama на хосте' "$(get_setting ollama_port 11434)")"
-  valid_port "$WEB_PORT" && valid_port "$OLLAMA_PORT" || { err 'Порт должен быть числом от 1 до 65535'; exit 2; }
-  [[ "$WEB_PORT" != "$OLLAMA_PORT" ]] || { err 'Порты WebUI и Ollama должны различаться'; exit 2; }
+  valid_port "$OLLAMA_PORT" || { err 'Порт должен быть числом от 1 до 65535'; exit 2; }
+  if [[ "$WEBUI_ENABLED" == yes && "$WEB_PORT" == "$OLLAMA_PORT" ]]; then
+    err 'Порты WebUI и Ollama должны различаться'; exit 2
+  fi
   WORKSPACE="$(ask 'Путь к папке НА КОМПЬЮТЕРЕ для Codex (монтируется в /workspace)' "$(get_setting workspace "$ROOT/workspace")")"
   case "$WORKSPACE" in
     '~') WORKSPACE="$HOME" ;;
@@ -127,13 +148,17 @@ choose_parameters() {
     CODEX_BROWSER=no
   fi
   note 'Итоговые параметры:'
-  printf '  Движок: %s\n  Модель: %s\n  Образ: %s\n  GPU: %s\n  WebUI: http://%s:%s\n  Ollama: http://127.0.0.1:%s\n  Папка Codex (host -> container): %s -> /workspace (rw)\n  Codex: %s\n  SearXNG: %s\n  Headless Browser: %s\n  Codex + MCP: %s\n' \
-    "$ENGINE" "$MODEL_TAG" "$MODEL_IMAGE" "$GPU" "$HOST_BIND" "$WEB_PORT" "$OLLAMA_PORT" "$WORKSPACE" "$CODEX_ENABLED" "$SEARCH_ENABLED" "$BROWSER_ENABLED" "$CODEX_BROWSER"
+  printf '  Движок: %s\n  Модель: %s\n  Образ: %s\n  GPU: %s\n  WebUI: %s\n' \
+    "$ENGINE" "$MODEL_TAG" "$MODEL_IMAGE" "$GPU" "$WEBUI_ENABLED"
+  if [[ "$WEBUI_ENABLED" == yes ]]; then printf '  Адрес WebUI: http://%s:%s\n' "$HOST_BIND" "$WEB_PORT"; fi
+  printf '  Ollama: http://127.0.0.1:%s\n  Папка Codex (host -> container): %s -> /workspace (rw)\n  Codex: %s\n  SearXNG: %s\n  Headless Browser: %s\n  Codex + MCP: %s\n' \
+    "$OLLAMA_PORT" "$WORKSPACE" "$CODEX_ENABLED" "$SEARCH_ENABLED" "$BROWSER_ENABLED" "$CODEX_BROWSER"
   val="$(ask 'Запустить / обновить контейнеры? (yes/no)' 'yes')"
   [[ "$val" == yes ]] || { note 'Отменено. Контейнеры не изменены.'; exit 0; }
   save_setting engine "$ENGINE"
   save_setting model "$MODEL_ID"
   save_setting gpu "$GPU"
+  save_setting webui "$WEBUI_ENABLED"
   save_setting bind "$HOST_BIND"
   save_setting web_port "$WEB_PORT"
   save_setting ollama_port "$OLLAMA_PORT"
@@ -151,6 +176,8 @@ load_saved() {
   MODEL_TAG="${TAGS[MODEL_INDEX]}"
   MODEL_IMAGE="${IMAGES[MODEL_INDEX]}"
   GPU="$(get_setting gpu cpu)"
+  apply_saved_model_image
+  WEBUI_ENABLED="$(get_setting webui yes)"
   HOST_BIND="$(get_setting bind 127.0.0.1)"
   WEB_PORT="$(get_setting web_port 3000)"
   OLLAMA_PORT="$(get_setting ollama_port 11434)"
@@ -163,6 +190,10 @@ load_saved() {
 image_present() { "$ENGINE" image inspect "$1" >/dev/null 2>&1; }
 ensure_model_image() {
   image_present "$MODEL_IMAGE" && return 0
+  if [[ "$GPU" == mac-vulkan && "$MODEL_IMAGE" == "$(get_setting model_image_override '')" && "$MODEL_ID" == "$(get_setting model_image_override_model '')" ]]; then
+    err "Локальный GPU-образ $MODEL_IMAGE не найден; восстанови его перед запуском"
+    return 1
+  fi
   note "Образ модели отсутствует локально: $MODEL_IMAGE"
   local answer
   answer="$(ask 'Действие (build/pull/cancel)' build)"
@@ -205,7 +236,20 @@ ensure_optional_image() {
   esac
   image_present "$image" || { err "После операции образ не найден: $image"; return 1; }
 }
-ensure_webui_image() { ensure_optional_image "$WEBUI_IMAGE" Dockerfile.webui pull; }
+ensure_webui_image() { ensure_optional_image "$WEBUI_IMAGE" Dockerfile.webui build; }
+ensure_embeddings_image() {
+  image_present "$EMBEDDINGS_IMAGE" && return 0
+  note "Образ эмбеддингов отсутствует: $EMBEDDINGS_IMAGE"
+  local answer
+  answer="$(ask 'Действие (build/pull/cancel)' build)"
+  case "$answer" in
+    build) "$ENGINE" build -f "$ROOT/Dockerfile.ollama" --build-arg "MODEL=$EMBEDDINGS_MODEL" -t "$EMBEDDINGS_IMAGE" "$ROOT" ;;
+    pull) "$ENGINE" pull "$EMBEDDINGS_IMAGE" ;;
+    cancel) exit 0 ;;
+    *) err 'Допустимо: build/pull/cancel'; exit 2 ;;
+  esac
+  image_present "$EMBEDDINGS_IMAGE" || { err 'Образ эмбеддингов не найден'; return 1; }
+}
 ensure_browser_image() { [[ "$BROWSER_ENABLED" != yes ]] || ensure_optional_image "$BROWSER_IMAGE" Dockerfile.browser; }
 ensure_search_image() { [[ "$SEARCH_ENABLED" != yes ]] || ensure_optional_image "$SEARXNG_IMAGE" Dockerfile.searxng; }
 ensure_secret() {
@@ -229,7 +273,9 @@ remove_container() {
 }
 prepare_storage() {
   "$ENGINE" network inspect "$NETWORK" >/dev/null 2>&1 || "$ENGINE" network create "$NETWORK" >/dev/null
-  "$ENGINE" volume inspect "$WEBUI_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$WEBUI_VOLUME" >/dev/null
+  if [[ "$WEBUI_ENABLED" == yes ]]; then
+    "$ENGINE" volume inspect "$WEBUI_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$WEBUI_VOLUME" >/dev/null
+  fi
   "$ENGINE" volume inspect "$CODEX_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$CODEX_VOLUME" >/dev/null
   if [[ "$SEARCH_ENABLED" == yes ]]; then
     "$ENGINE" volume inspect "$SEARXNG_CACHE_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$SEARXNG_CACHE_VOLUME" >/dev/null
@@ -258,7 +304,7 @@ run_ollama() {
     -e OLLAMA_MODELS=/opt/ollama/models \
     -e OLLAMA_MAX_LOADED_MODELS=1 \
     -e OLLAMA_NUM_PARALLEL=1 \
-    -e OLLAMA_CONTEXT_LENGTH=8192 \
+    -e OLLAMA_CONTEXT_LENGTH=1048576 \
     --health-cmd 'ollama list >/dev/null 2>&1 || exit 1' \
     --health-interval 20s \
     "${gpu_args[@]}" "$MODEL_IMAGE" >/dev/null
@@ -271,6 +317,27 @@ wait_ollama() {
   done
   err 'Ollama не стала доступной за время проверки. Последние логи:'
   "$ENGINE" logs --tail 60 "$OLLAMA_NAME" >&2 || true
+  return 1
+}
+run_embeddings() {
+  "$ENGINE" run -d \
+    --name "$EMBEDDINGS_NAME" \
+    --network "$NETWORK" \
+    --restart unless-stopped \
+    --label ai-universal-7=true \
+    -e OLLAMA_HOST=0.0.0.0:11434 \
+    -e OLLAMA_MODELS=/opt/ollama/models \
+    -e OLLAMA_MAX_LOADED_MODELS=1 \
+    "$EMBEDDINGS_IMAGE" >/dev/null
+}
+wait_embeddings() {
+  local n
+  for ((n=1; n<=90; n++)); do
+    if "$ENGINE" exec "$EMBEDDINGS_NAME" ollama show "$EMBEDDINGS_MODEL" >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  err 'Модель эмбеддингов не стала доступной. Последние логи:'
+  "$ENGINE" logs --tail 60 "$EMBEDDINGS_NAME" >&2 || true
   return 1
 }
 run_webui() {
@@ -289,6 +356,9 @@ run_webui() {
     --label ai-universal-7=true \
     -p "${HOST_BIND}:${WEB_PORT}:8080" \
     -e OLLAMA_BASE_URL=http://ollama:11434 \
+    -e RAG_EMBEDDING_ENGINE=ollama \
+    -e RAG_EMBEDDING_MODEL="$EMBEDDINGS_MODEL" \
+    -e RAG_OLLAMA_BASE_URL=http://aiu7_embeddings:11434 \
     -e WEBUI_AUTH=true \
     -e ENABLE_TOOL_SERVERS=true \
     -e "WEBUI_SECRET_KEY=$(get_setting webui_secret '')" \
@@ -353,16 +423,20 @@ run_codex() {
 start_stack() {
   ensure_model_image
   ensure_codex_image
-  ensure_webui_image
+  if [[ "$WEBUI_ENABLED" == yes ]]; then
+    ensure_webui_image
+    ensure_embeddings_image
+  fi
   ensure_browser_image
   ensure_search_image
-  ensure_secret webui_secret
+  if [[ "$WEBUI_ENABLED" == yes ]]; then ensure_secret webui_secret; fi
   if [[ "$SEARCH_ENABLED" == yes ]]; then ensure_secret searxng_secret; fi
   prepare_storage
   # Образ Ollama содержит только выбранную модель, никаких model volumes.
   remove_container "$CODEX_NAME"
   remove_container "$WEBUI_NAME"
   remove_container "$OLLAMA_NAME"
+  remove_container "$EMBEDDINGS_NAME"
   remove_container "$BROWSER_NAME"
   remove_container "$SEARCH_NAME"
   if [[ "$SEARCH_ENABLED" == yes ]]; then
@@ -376,20 +450,28 @@ start_stack() {
   note 'Запуск Ollama...'
   run_ollama
   wait_ollama || exit 1
-  note 'Запуск Open WebUI...'
-  run_webui
+  if [[ "$WEBUI_ENABLED" == yes ]]; then
+    note 'Запуск модели эмбеддингов...'
+    run_embeddings
+    wait_embeddings || exit 1
+    note 'Запуск Open WebUI...'
+    run_webui
+  fi
   if [[ "$CODEX_ENABLED" == yes ]]; then
     note 'Запуск контейнера Codex...'
     run_codex
     configure_codex_browser
   fi
-  note "Готово! WebUI: http://$HOST_BIND:$WEB_PORT"
+  note 'Готово!'
+  if [[ "$WEBUI_ENABLED" == yes ]]; then printf 'WebUI: http://%s:%s\n' "$HOST_BIND" "$WEB_PORT"; fi
   printf 'API Ollama: http://127.0.0.1:%s\n' "$OLLAMA_PORT"
   if [[ "$CODEX_ENABLED" == yes ]]; then printf 'Codex: ./run.sh --codex\n'; fi
   printf 'Модель: %s\n' "$MODEL_TAG"
   if [[ "$BROWSER_ENABLED" == yes ]]; then
     printf 'MCP Playwright (внутри Docker/Podman-сети): %s\n' "$BROWSER_ENDPOINT"
-    printf 'Для Open WebUI: Admin Settings -> Integrations -> External Tool Servers -> MCP (Streamable HTTP).\n'
+    if [[ "$WEBUI_ENABLED" == yes ]]; then
+      printf 'Для Open WebUI: Admin Settings -> Integrations -> External Tool Servers -> MCP (Streamable HTTP).\n'
+    fi
   fi
   if [[ "$SEARCH_ENABLED" == yes ]]; then
     printf 'SearXNG (внутри сети): %s\n' "$SEARCH_ENDPOINT"
@@ -401,6 +483,7 @@ stop_stack() {
   remove_container "$CODEX_NAME"
   remove_container "$WEBUI_NAME"
   remove_container "$OLLAMA_NAME"
+  remove_container "$EMBEDDINGS_NAME"
   remove_container "$BROWSER_NAME"
   remove_container "$SEARCH_NAME"
   note 'Контейнеры остановлены и удалены; named volumes и Docker images сохранены.'
@@ -425,6 +508,7 @@ switch_model() {
   MODEL_ID="${IDS[index]}"
   MODEL_TAG="${TAGS[index]}"
   MODEL_IMAGE="${IMAGES[index]}"
+  apply_saved_model_image
   if [[ "$MODEL_ID" == "$old_id" ]]; then
     note "Уже выбрана модель: $MODEL_TAG"; return 0
   fi
@@ -465,11 +549,12 @@ show_logs() {
   load_saved
   case "$component" in
     ollama) name="$OLLAMA_NAME" ;;
+    embeddings) name="$EMBEDDINGS_NAME" ;;
     webui) name="$WEBUI_NAME" ;;
     codex) name="$CODEX_NAME" ;;
     browser) name="$BROWSER_NAME" ;;
     searxng|search) name="$SEARCH_NAME" ;;
-    *) err 'Логи: ollama|webui|codex|browser|searxng'; return 2 ;;
+    *) err 'Логи: ollama|embeddings|webui|codex|browser|searxng'; return 2 ;;
   esac
   "$ENGINE" logs --tail 100 "$name"
 }
@@ -493,9 +578,9 @@ help_text() {
 ./run.sh --codex [ARGS...]        — открыть Codex с выбранной моделью
 ./run.sh --status                 — состояние контейнеров
 ./run.sh --check                  — проверить Ollama и активную модель
-./run.sh --logs [ollama|webui|codex|browser|searxng] — последние логи
+./run.sh --logs [ollama|embeddings|webui|codex|browser|searxng] — последние логи
 ./run.sh --stop                   — остановить контейнеры, сохранив образы и volumes
-./build.sh                        — собрать ВСЕ 11 отдельных образов
+./build.sh                        — собрать ВСЕ 12 отдельных образов
 ./build.sh --model ID             — собрать только выбранную модель
 ./build.sh --multiarch            — ARM64+AMD64, публикация в Docker Hub
 ./run.sh --update-codex-config   — обновить config.toml в named volume

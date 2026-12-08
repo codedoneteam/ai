@@ -1,18 +1,20 @@
 # AI Universal — семь моделей, браузер и Codex
 
-Проект запускается **без Docker Compose**. `run.sh` запускает отдельные контейнеры Ollama, Open WebUI, Codex, Playwright MCP (headless Chromium) и SearXNG через Docker либо Podman. Каждая модель встроена в **собственный Docker image**.
+Проект запускается **без Docker Compose**. `run.sh` запускает отдельные контейнеры Ollama, модели эмбеддингов, Open WebUI, Codex, Playwright MCP (headless Chromium) и SearXNG через Docker либо Podman. Каждая модель встроена в **собственный Docker image**.
 
 ## Быстрый старт
 
 ```bash
 chmod +x build.sh run.sh
-./build.sh                 # все 11 образов, включая 7 моделей (~79 ГБ весов)
+./build.sh                 # все 12 образов, включая 7 моделей (~79 ГБ весов)
 ./run.sh                   # интерактивный запуск
 ```
 
+При запуске `./run.sh` можно выбрать, нужен ли Open WebUI; выбор сохраняется для следующего запуска.
+
 Для Mac M1 с Podman: `./build.sh --engine podman`, затем выбери `podman` в `./run.sh`. Можно собрать только нужную модель: `./build.sh --model qwen35-9b` и `./build.sh --services`.
 
-Для публикации сервисов через `./build.sh --services --multiarch` нужны Docker Buildx и Skopeo. Skopeo копирует `ghcr.io/open-webui/open-webui:main-slim` в `evgenzt/open-webui:latest` с сохранением исходных манифестов и слоёв. Для записи в Docker Hub выполни `skopeo login docker.io`, если Skopeo не находит сохранённые учётные данные Docker.
+Для публикации сервисов через `./build.sh --services --multiarch` нужен Docker Buildx и вход в Docker Hub.
 
 ## Папка Codex на компьютере
 
@@ -38,3 +40,7 @@ chmod +x build.sh run.sh
 Headless Browser запускается **отдельным контейнером** `aiu7_browser`; его MCP-адрес внутри сети — `http://aiu7_browser:8931/mcp`. Для Open WebUI добавь его в **Admin Settings → Integrations → External Tool Servers** (MCP / Streamable HTTP). Поиск SearXNG также запускается отдельно. Возможности tool calling зависят от выбранной модели.
 
 Настройки находятся в `.runtime-settings/` (исключены из Git). Данные WebUI и Codex сохраняются в Docker/Podman volumes; модели внутри image, без томов для весов. На Google Cloud см. `GOOGLE_CLOUD_DEPLOY_RU.md`.
+
+## Базы знаний и эмбеддинги
+
+`./build.sh --services` собирает отдельный образ `evgenzt/ollama-embeddings:latest` с моделью `nomic-embed-text`. `./run.sh` запускает его как `aiu7_embeddings` при включённом Open WebUI и задаёт Open WebUI адрес `http://aiu7_embeddings:11434`. Веса включены в образ; внешний API не нужен. Для новой базы WebUI настройки применяются автоматически. Если в существующем volume уже сохранён другой движок эмбеддингов, настройки администратора имеют приоритет: измени их в Admin Settings → Documents → Embedding Model; существующие документы могут потребовать повторной индексации.
