@@ -20,10 +20,11 @@ cp -R codex-gcloud-amd64-nvidia-ai ~/.agents/skills/
 На Mac (настроен `gcloud`):
 
 ```bash
-bash codex-gcloud-amd64-nvidia-ai/scripts/bootstrap-existing-vm.sh
+bash codex-gcloud-amd64-nvidia-ai/scripts/bootstrap-existing-vm.sh \
+  --project gen-lang-client-0316552105 --zone asia-southeast1-b --name ai-gpu-ollama
 ```
 
-Команда копирует скилл на **существующую** `ai-gpu-ollama` (`europe-west6-b`), но не запускает установку. Для установки с подтверждением — `--setup`.
+Пример копирует скилл на известную VM в проекте `gen-lang-client-0316552105`, но не запускает установку. Сначала проверь проект, зону и состояние VM: значения могли измениться. Без явных аргументов у скрипта остаются старые значения проекта и зоны. Для установки с интерактивным подтверждением добавь `--setup`.
 
 На Ubuntu VM после передачи скилла:
 
@@ -42,7 +43,7 @@ bash ~/codex-gcloud-amd64-nvidia-ai/scripts/setup-buildx.sh
 
 ## Примечания
 
-- Готовый драйвер `595.112.07` не заменяем. Драйвер ставится только при отсутствии и с явным `--install-driver`; затем нужна перезагрузка.
+- Работающий драйвер не заменяем. При установке с `--install-driver` установщик может сам перезагрузить VM; проверяй фактические версии и доступность GPU. Пример конфликта ядра 7.0 и драйвера — в `references/TROUBLESHOOTING_RU.md`.
 - Скрипт `provision-vm.sh` только показывает команду по умолчанию; реальное создание требует `--create` и подтверждения расходов.
 - Не использует Docker Compose. GPU должен проверяться с `docker run --rm --gpus all ubuntu nvidia-smi`.
-- Сборка всех моделей и публикация в Docker Hub производятся отдельно после подтверждения: `cd ~/ai-universal-7 && ./build.sh --multiarch`.
+- Если пользователь разрешил сборку и публикацию, выбирай только требуемые образы; не запускай сборку, когда запрошен только pull. Проверенный AMD64-тег embeddings — `evgenzt/ollama-embeddings:amd64`; архитектуру тегов проверяй заново.
