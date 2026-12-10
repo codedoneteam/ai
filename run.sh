@@ -304,7 +304,7 @@ run_ollama() {
     -e OLLAMA_MODELS=/opt/ollama/models \
     -e OLLAMA_MAX_LOADED_MODELS=1 \
     -e OLLAMA_NUM_PARALLEL=1 \
-    -e OLLAMA_CONTEXT_LENGTH=1048576 \
+    -e OLLAMA_CONTEXT_LENGTH=32768 \
     --health-cmd 'ollama list >/dev/null 2>&1 || exit 1' \
     --health-interval 20s \
     "${gpu_args[@]}" "$MODEL_IMAGE" >/dev/null
