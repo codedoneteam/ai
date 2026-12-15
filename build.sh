@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Создаёт 12 РАЗДЕЛЬНЫХ образов: 7 моделей Ollama + embeddings + Codex + WebUI + Browser + SearXNG.
+# Создаёт отдельные образы моделей Ollama и сервисов.
 # Никогда не загружает модели в Docker volume; каждый образ Ollama содержит только один весовой набор.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,10 +12,10 @@ ONE_MODEL=''
 
 usage() {
   cat <<'HELP'
-./build.sh                         собрать все 12 образов локально
+./build.sh                         собрать все образы локально
 ./build.sh --engine podman         собрать все образы через Podman на Mac M1
-./build.sh --models                собрать только 7 модельных образов Ollama
-./build.sh --services              собрать embeddings, Codex, WebUI, Playwright MCP, SearXNG
+./build.sh --models                собрать только модельные образы Ollama
+./build.sh --services              собрать образы сервисов, включая Machinist
 ./build.sh --model gpt-oss-20b     собрать ровно 1 модель
 ./build.sh --multiarch             Docker Buildx: linux/amd64+arm64, сразу --push в реестр
 ./build.sh --push                  публикация локально собранных образов в реестр
@@ -85,6 +85,7 @@ else
   fi
   if [[ "$TARGET" == all || "$TARGET" == services ]]; then
     build_image evgenzt/codex:latest Dockerfile.codex
+    build_image evgenzt/machinist:latest Dockerfile.machinist
     build_image evgenzt/open-webui:latest Dockerfile.webui
     build_image evgenzt/ollama-embeddings:latest Dockerfile.ollama nomic-embed-text
     build_image evgenzt/playwright-mcp:latest Dockerfile.browser

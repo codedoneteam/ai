@@ -22,6 +22,9 @@ BROWSER_ENDPOINT=http://aiu7_browser:8931/mcp
 SEARCH_ENDPOINT='http://aiu7_searxng:8080/search?q=<query>'
 SEARXNG_CACHE_VOLUME=aiu7_searxng_cache
 CODEX_IMAGE=evgenzt/codex:latest
+MACHINIST_IMAGE=evgenzt/machinist:latest
+MACHINIST_NAME=aiu7_machinist
+MACHINIST_VOLUME=aiu7_machinist_data
 WEBUI_VOLUME=aiu7_webui_data
 CODEX_VOLUME=aiu7_codex_data
 
@@ -74,12 +77,9 @@ validate_runtime() {
   command -v "$1" >/dev/null 2>&1 || { err "Команда '$1' не установлена"; exit 1; }
   "$1" info >/dev/null 2>&1 || { err "Не удаётся подключиться к '$1': проверь daemon / podman machine"; exit 1; }
 }
-apply_saved_model_image() {
-  local override override_model
-  override="$(get_setting model_image_override '')"
-  override_model="$(get_setting model_image_override_model '')"
-  if [[ -n "$override" && "$MODEL_ID" == "$override_model" && "$GPU" == mac-vulkan ]]; then
-    MODEL_IMAGE="$override"
+select_model_image() {
+  if [[ "$GPU" == mac-vulkan ]]; then
+    MODEL_IMAGE="${MODEL_IMAGE%:*}:mac-vulkan"
   fi
 }
 choose_parameters() {
@@ -91,7 +91,7 @@ choose_parameters() {
   choose_model
   GPU="$(ask 'Режим GPU (cpu/nvidia/mac-vulkan)' "$(get_setting gpu cpu)")"
   case "$GPU" in cpu|nvidia|mac-vulkan) ;; *) err 'Режим: cpu, nvidia или mac-vulkan'; exit 2 ;; esac
-  apply_saved_model_image
+  select_model_image
   if [[ "$GPU" == mac-vulkan ]]; then
     printf '%s\n' 'ВНИМАНИЕ: Vulkan/Metal на Mac через krunkit экспериментален.' >&2
   fi
@@ -116,7 +116,7 @@ choose_parameters() {
   if [[ "$WEBUI_ENABLED" == yes && "$WEB_PORT" == "$OLLAMA_PORT" ]]; then
     err 'Порты WebUI и Ollama должны различаться'; exit 2
   fi
-  WORKSPACE="$(ask 'Путь к папке НА КОМПЬЮТЕРЕ для Codex (монтируется в /workspace)' "$(get_setting workspace "$ROOT/workspace")")"
+  WORKSPACE="$(ask 'Путь к папке с кодом (монтируется в /workspace)' "$(get_setting workspace "$ROOT/workspace")")"
   case "$WORKSPACE" in
     '~') WORKSPACE="$HOME" ;;
     '~/'*) WORKSPACE="$HOME/${WORKSPACE#\~/}" ;;
@@ -131,12 +131,20 @@ choose_parameters() {
     mkdir -p -- "$WORKSPACE"
   fi
   WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
-  printf '  Привязка каталога Codex: %s  ->  /workspace (чтение/запись)\n' "$WORKSPACE" >&2
+  printf '  Привязка папки с кодом: %s  ->  /workspace (чтение/запись)\n' "$WORKSPACE" >&2
   if [[ "$ENGINE" == podman && "$(uname -s)" == Darwin ]]; then
     printf '%s\n' '  Podman machine: путь должен быть доступен внутри виртуальной машины (общий каталог macOS).' >&2
   fi
   CODEX_ENABLED="$(ask 'Запускать контейнер Codex (yes/no)' "$(get_setting codex yes)")"
   case "$CODEX_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
+  MACHINIST_ENABLED="$(ask 'Запускать Machinist (yes/no)' "$(get_setting machinist no)")"
+  case "$MACHINIST_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
+  MACHINIST_PORT="$(get_setting machinist_port 7331)"
+  if [[ "$MACHINIST_ENABLED" == yes ]]; then
+    MACHINIST_PORT="$(ask 'Порт Machinist на хосте' "$MACHINIST_PORT")"
+    valid_port "$MACHINIST_PORT" || { err 'Порт должен быть числом от 1 до 65535'; exit 2; }
+    [[ "$MACHINIST_PORT" != "$OLLAMA_PORT" && ( "$WEBUI_ENABLED" != yes || "$MACHINIST_PORT" != "$WEB_PORT" ) ]] || { err 'Порт Machinist должен отличаться от портов Ollama и WebUI'; exit 2; }
+  fi
   SEARCH_ENABLED="$(ask 'Включить интернет-поиск SearXNG (yes/no)' "$(get_setting search yes)")"
   case "$SEARCH_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
   BROWSER_ENABLED="$(ask 'Запустить отдельный Headless Browser / Playwright MCP (yes/no)' "$(get_setting browser yes)")"
@@ -151,8 +159,10 @@ choose_parameters() {
   printf '  Движок: %s\n  Модель: %s\n  Образ: %s\n  GPU: %s\n  WebUI: %s\n' \
     "$ENGINE" "$MODEL_TAG" "$MODEL_IMAGE" "$GPU" "$WEBUI_ENABLED"
   if [[ "$WEBUI_ENABLED" == yes ]]; then printf '  Адрес WebUI: http://%s:%s\n' "$HOST_BIND" "$WEB_PORT"; fi
-  printf '  Ollama: http://127.0.0.1:%s\n  Папка Codex (host -> container): %s -> /workspace (rw)\n  Codex: %s\n  SearXNG: %s\n  Headless Browser: %s\n  Codex + MCP: %s\n' \
+  printf '  Ollama: http://127.0.0.1:%s\n  Папка с кодом (host -> container): %s -> /workspace (rw)\n  Codex: %s\n  SearXNG: %s\n  Headless Browser: %s\n  Codex + MCP: %s\n' \
     "$OLLAMA_PORT" "$WORKSPACE" "$CODEX_ENABLED" "$SEARCH_ENABLED" "$BROWSER_ENABLED" "$CODEX_BROWSER"
+  printf '  Machinist: %s\n' "$MACHINIST_ENABLED"
+  if [[ "$MACHINIST_ENABLED" == yes ]]; then printf '  Адрес Machinist: http://127.0.0.1:%s\n' "$MACHINIST_PORT"; fi
   val="$(ask 'Запустить / обновить контейнеры? (yes/no)' 'yes')"
   [[ "$val" == yes ]] || { note 'Отменено. Контейнеры не изменены.'; exit 0; }
   save_setting engine "$ENGINE"
@@ -164,6 +174,8 @@ choose_parameters() {
   save_setting ollama_port "$OLLAMA_PORT"
   save_setting workspace "$WORKSPACE"
   save_setting codex "$CODEX_ENABLED"
+  save_setting machinist "$MACHINIST_ENABLED"
+  save_setting machinist_port "$MACHINIST_PORT"
   save_setting search "$SEARCH_ENABLED"
   save_setting browser "$BROWSER_ENABLED"
   save_setting codex_browser "$CODEX_BROWSER"
@@ -176,13 +188,15 @@ load_saved() {
   MODEL_TAG="${TAGS[MODEL_INDEX]}"
   MODEL_IMAGE="${IMAGES[MODEL_INDEX]}"
   GPU="$(get_setting gpu cpu)"
-  apply_saved_model_image
+  select_model_image
   WEBUI_ENABLED="$(get_setting webui yes)"
   HOST_BIND="$(get_setting bind 127.0.0.1)"
   WEB_PORT="$(get_setting web_port 3000)"
   OLLAMA_PORT="$(get_setting ollama_port 11434)"
   WORKSPACE="$(get_setting workspace "$ROOT/workspace")"
   CODEX_ENABLED="$(get_setting codex yes)"
+  MACHINIST_ENABLED="$(get_setting machinist no)"
+  MACHINIST_PORT="$(get_setting machinist_port 7331)"
   SEARCH_ENABLED="$(get_setting search yes)"
   BROWSER_ENABLED="$(get_setting browser yes)"
   CODEX_BROWSER="$(get_setting codex_browser yes)"
@@ -190,9 +204,11 @@ load_saved() {
 image_present() { "$ENGINE" image inspect "$1" >/dev/null 2>&1; }
 ensure_model_image() {
   image_present "$MODEL_IMAGE" && return 0
-  if [[ "$GPU" == mac-vulkan && "$MODEL_IMAGE" == "$(get_setting model_image_override '')" && "$MODEL_ID" == "$(get_setting model_image_override_model '')" ]]; then
-    err "Локальный GPU-образ $MODEL_IMAGE не найден; восстанови его перед запуском"
-    return 1
+  if [[ "$GPU" == mac-vulkan ]]; then
+    note "Загрузка образа Mac Vulkan: $MODEL_IMAGE"
+    "$ENGINE" pull "$MODEL_IMAGE"
+    image_present "$MODEL_IMAGE" || { err "После загрузки образ не найден: $MODEL_IMAGE"; return 1; }
+    return 0
   fi
   note "Образ модели отсутствует локально: $MODEL_IMAGE"
   local answer
@@ -238,6 +254,17 @@ ensure_optional_image() {
 }
 ensure_webui_image() { ensure_optional_image "$WEBUI_IMAGE" Dockerfile.webui build; }
 ensure_embeddings_image() {
+  local arch
+  if [[ "$ENGINE" == podman ]]; then
+    arch="$("$ENGINE" info --format '{{.Host.Arch}}')"
+  else
+    arch="$("$ENGINE" info --format '{{.Architecture}}')"
+  fi
+  case "$arch" in
+    amd64|x86_64) EMBEDDINGS_IMAGE=evgenzt/ollama-embeddings:amd64 ;;
+    arm64|aarch64) EMBEDDINGS_IMAGE=evgenzt/ollama-embeddings:latest ;;
+    *) err "Неподдерживаемая архитектура для эмбеддингов: $arch"; return 1 ;;
+  esac
   image_present "$EMBEDDINGS_IMAGE" && return 0
   note "Образ эмбеддингов отсутствует: $EMBEDDINGS_IMAGE"
   local answer
@@ -251,6 +278,7 @@ ensure_embeddings_image() {
   image_present "$EMBEDDINGS_IMAGE" || { err 'Образ эмбеддингов не найден'; return 1; }
 }
 ensure_browser_image() { [[ "$BROWSER_ENABLED" != yes ]] || ensure_optional_image "$BROWSER_IMAGE" Dockerfile.browser; }
+ensure_machinist_image() { [[ "$MACHINIST_ENABLED" != yes ]] || ensure_optional_image "$MACHINIST_IMAGE" Dockerfile.machinist; }
 ensure_search_image() { [[ "$SEARCH_ENABLED" != yes ]] || ensure_optional_image "$SEARXNG_IMAGE" Dockerfile.searxng; }
 ensure_secret() {
   local name="$1" value
@@ -277,6 +305,9 @@ prepare_storage() {
     "$ENGINE" volume inspect "$WEBUI_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$WEBUI_VOLUME" >/dev/null
   fi
   "$ENGINE" volume inspect "$CODEX_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$CODEX_VOLUME" >/dev/null
+  if [[ "$MACHINIST_ENABLED" == yes ]]; then
+    "$ENGINE" volume inspect "$MACHINIST_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$MACHINIST_VOLUME" >/dev/null
+  fi
   if [[ "$SEARCH_ENABLED" == yes ]]; then
     "$ENGINE" volume inspect "$SEARXNG_CACHE_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$SEARXNG_CACHE_VOLUME" >/dev/null
   fi
@@ -420,9 +451,46 @@ run_codex() {
     --mount "type=bind,source=${WORKSPACE},target=/workspace" \
     "$CODEX_IMAGE" sleep infinity >/dev/null
 }
+run_machinist() {
+  "$ENGINE" run -d --name "$MACHINIST_NAME" --network "$NETWORK" \
+    --restart unless-stopped --label ai-universal-7=true \
+    -p "127.0.0.1:${MACHINIST_PORT}:7331" \
+    -v "$MACHINIST_VOLUME:/data" \
+    --mount "type=bind,source=${WORKSPACE},target=/workspace" \
+    "$MACHINIST_IMAGE" >/dev/null
+}
+ensure_machinist_token() {
+  local attempt
+  for ((attempt=0; attempt<60; attempt++)); do
+    if "$ENGINE" exec "$MACHINIST_NAME" test -f /data/.aiu7-initialized >/dev/null 2>&1; then
+      "$ENGINE" exec "$MACHINIST_NAME" sh -ec '
+        umask 077
+        file=/data/.machinist/aiu7-operator.token
+        if [ ! -s "$file" ]; then
+          name="aiu7-operator-$(cat /proc/sys/kernel/random/uuid)"
+          tmp="$file.tmp.$$"
+          trap '\''rm -f "$tmp"'\'' EXIT
+          machinist token create "$name" > "$tmp"
+          mv "$tmp" "$file"
+        fi
+      '
+      return
+    fi
+    sleep 1
+  done
+  err 'Machinist не завершил инициализацию; проверь ./run.sh --logs machinist'
+  return 1
+}
+show_machinist_token() {
+  load_saved
+  exists_container "$MACHINIST_NAME" || { err 'Machinist не запущен. Сначала ./run.sh'; return 1; }
+  ensure_machinist_token
+  "$ENGINE" exec "$MACHINIST_NAME" cat /data/.machinist/aiu7-operator.token
+}
 start_stack() {
   ensure_model_image
   ensure_codex_image
+  ensure_machinist_image
   if [[ "$WEBUI_ENABLED" == yes ]]; then
     ensure_webui_image
     ensure_embeddings_image
@@ -434,6 +502,7 @@ start_stack() {
   prepare_storage
   # Образ Ollama содержит только выбранную модель, никаких model volumes.
   remove_container "$CODEX_NAME"
+  remove_container "$MACHINIST_NAME"
   remove_container "$WEBUI_NAME"
   remove_container "$OLLAMA_NAME"
   remove_container "$EMBEDDINGS_NAME"
@@ -462,10 +531,20 @@ start_stack() {
     run_codex
     configure_codex_browser
   fi
+  if [[ "$MACHINIST_ENABLED" == yes ]]; then
+    note 'Запуск Machinist и локального runner...'
+    run_machinist
+    ensure_machinist_token
+  fi
   note 'Готово!'
   if [[ "$WEBUI_ENABLED" == yes ]]; then printf 'WebUI: http://%s:%s\n' "$HOST_BIND" "$WEB_PORT"; fi
   printf 'API Ollama: http://127.0.0.1:%s\n' "$OLLAMA_PORT"
   if [[ "$CODEX_ENABLED" == yes ]]; then printf 'Codex: ./run.sh --codex\n'; fi
+  if [[ "$MACHINIST_ENABLED" == yes ]]; then
+    printf 'Machinist: http://127.0.0.1:%s\nТокен входа в Machinist: ' "$MACHINIST_PORT"
+    "$ENGINE" exec "$MACHINIST_NAME" cat /data/.machinist/aiu7-operator.token
+    printf 'Показать токен повторно: ./run.sh --machinist-token\n'
+  fi
   printf 'Модель: %s\n' "$MODEL_TAG"
   if [[ "$BROWSER_ENABLED" == yes ]]; then
     printf 'MCP Playwright (внутри Docker/Podman-сети): %s\n' "$BROWSER_ENDPOINT"
@@ -480,13 +559,14 @@ start_stack() {
 }
 stop_stack() {
   load_saved
+  remove_container "$MACHINIST_NAME"
   remove_container "$CODEX_NAME"
   remove_container "$WEBUI_NAME"
   remove_container "$OLLAMA_NAME"
   remove_container "$EMBEDDINGS_NAME"
   remove_container "$BROWSER_NAME"
   remove_container "$SEARCH_NAME"
-  note 'Контейнеры остановлены и удалены; named volumes и Docker images сохранены.'
+  note 'Контейнеры остановлены и удалены; данные, named volumes и образы сохранены.'
 }
 status_stack() {
   load_saved
@@ -496,7 +576,7 @@ status_stack() {
 interactive_codex() {
   load_saved
   exists_container "$CODEX_NAME" || { err 'Codex не запущен. Сначала ./run.sh'; exit 1; }
-  "$ENGINE" exec -it "$CODEX_NAME" codex -m "$MODEL_TAG" "$@"
+  "$ENGINE" exec -it --workdir /workspace "$CODEX_NAME" codex -m "$MODEL_TAG" "$@"
 }
 switch_model() {
   local id="${1:-}" index old_id old_tag old_image
@@ -508,7 +588,7 @@ switch_model() {
   MODEL_ID="${IDS[index]}"
   MODEL_TAG="${TAGS[index]}"
   MODEL_IMAGE="${IMAGES[index]}"
-  apply_saved_model_image
+  select_model_image
   if [[ "$MODEL_ID" == "$old_id" ]]; then
     note "Уже выбрана модель: $MODEL_TAG"; return 0
   fi
@@ -552,9 +632,10 @@ show_logs() {
     embeddings) name="$EMBEDDINGS_NAME" ;;
     webui) name="$WEBUI_NAME" ;;
     codex) name="$CODEX_NAME" ;;
+    machinist) name="$MACHINIST_NAME" ;;
     browser) name="$BROWSER_NAME" ;;
     searxng|search) name="$SEARCH_NAME" ;;
-    *) err 'Логи: ollama|embeddings|webui|codex|browser|searxng'; return 2 ;;
+    *) err 'Логи: ollama|embeddings|webui|codex|machinist|browser|searxng'; return 2 ;;
   esac
   "$ENGINE" logs --tail 100 "$name"
 }
@@ -573,14 +654,15 @@ list_models() {
 help_text() {
   cat <<'HELP'
 ./run.sh                          — интерактивный выбор и запуск docker/podman run
-./run.sh --list                   — семь моделей и их ID
+./run.sh --list                   — модели и их ID
 ./run.sh --switch MODEL_ID        — сменить модель, не перезапуская WebUI/Codex
 ./run.sh --codex [ARGS...]        — открыть Codex с выбранной моделью
+./run.sh --machinist-token        — показать токен входа в Machinist
 ./run.sh --status                 — состояние контейнеров
 ./run.sh --check                  — проверить Ollama и активную модель
-./run.sh --logs [ollama|embeddings|webui|codex|browser|searxng] — последние логи
+./run.sh --logs [ollama|embeddings|webui|codex|machinist|browser|searxng] — последние логи
 ./run.sh --stop                   — остановить контейнеры, сохранив образы и volumes
-./build.sh                        — собрать ВСЕ 12 отдельных образов
+./build.sh                        — собрать все отдельные образы
 ./build.sh --model ID             — собрать только выбранную модель
 ./build.sh --multiarch            — ARM64+AMD64, публикация в Docker Hub
 ./run.sh --update-codex-config   — обновить config.toml в named volume
@@ -591,6 +673,7 @@ main() {
   case "${1:-}" in
     ''|--start) choose_parameters; start_stack ;;
     --codex) shift; interactive_codex "$@" ;;
+    --machinist-token) show_machinist_token ;;
     --status) status_stack ;;
     --stop) stop_stack ;;
     --list) list_models ;;

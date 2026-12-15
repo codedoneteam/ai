@@ -1,6 +1,8 @@
 .git
 .gitignore
 .runtime-settings/
+.gitea/
+**/.gitea/
 workspace/
 README.md
 GOOGLE_CLOUD_DEPLOY_RU.md

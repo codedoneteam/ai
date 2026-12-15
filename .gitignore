@@ -1,5 +1,6 @@
 # Частные настройки run.sh, ключи и секреты — НЕ попадать в git.
 .runtime-settings/
+.gitea/
 workspace/*
 !workspace/.gitkeep
 *.log
