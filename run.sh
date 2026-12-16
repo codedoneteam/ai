@@ -203,6 +203,13 @@ load_saved() {
 }
 image_present() { "$ENGINE" image inspect "$1" >/dev/null 2>&1; }
 ensure_model_image() {
+  if [[ "$MODEL_ID" == qwen38-flash-next-coder-iq1-m ]]; then
+    local arch
+    [[ "$GPU" != mac-vulkan ]] || { err 'Эта модель доступна только для linux/amd64, без Mac Vulkan'; return 1; }
+    if [[ "$ENGINE" == podman ]]; then arch="$("$ENGINE" info --format '{{.Host.Arch}}')"
+    else arch="$("$ENGINE" info --format '{{.Architecture}}')"; fi
+    case "$arch" in amd64|x86_64) ;; *) err 'Эта модель доступна только для linux/amd64'; return 1 ;; esac
+  fi
   image_present "$MODEL_IMAGE" && return 0
   if [[ "$GPU" == mac-vulkan ]]; then
     note "Загрузка образа Mac Vulkan: $MODEL_IMAGE"
@@ -216,7 +223,9 @@ ensure_model_image() {
   case "$answer" in
     build)
       note 'Скачивание весов происходит при сборке, модель сохраняется В СЛОЯХ образа.'
-      "$ENGINE" build -f "$ROOT/Dockerfile.ollama" \
+      local model_dockerfile=Dockerfile.ollama
+      if [[ "$MODEL_ID" == qwen38-flash-next-coder-iq1-m ]]; then model_dockerfile=Dockerfile.qwen38-coder; fi
+      "$ENGINE" build -f "$ROOT/$model_dockerfile" \
         --build-arg "MODEL=$MODEL_TAG" -t "$MODEL_IMAGE" "$ROOT"
       ;;
     pull) "$ENGINE" pull "$MODEL_IMAGE" ;;
@@ -589,6 +598,9 @@ switch_model() {
   MODEL_TAG="${TAGS[index]}"
   MODEL_IMAGE="${IMAGES[index]}"
   select_model_image
+  if [[ "$MODEL_ID" == qwen38-flash-next-coder-iq1-m && "$GPU" == mac-vulkan ]]; then
+    err 'Эта модель доступна только для linux/amd64, без Mac Vulkan'; return 1
+  fi
   if [[ "$MODEL_ID" == "$old_id" ]]; then
     note "Уже выбрана модель: $MODEL_TAG"; return 0
   fi

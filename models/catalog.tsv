@@ -7,3 +7,6 @@ deepseek-r1-14b-abliterated|huihui_ai/deepseek-r1-abliterated:14b|evgenzt/ollama
 gpt-oss-20b|gpt-oss:20b|evgenzt/ollama-gpt-oss-20b:latest|~14 ГБ
 qwen4-35b-a3b|qwen4:35b-a3b-q4_K_M|evgenzt/ollama-qwen4-35b-a3b:latest|~37 ГБ
 qwen4-35b-a3b-obliterated|robit/qwen4-35b-a3b-obliterated:latest|evgenzt/ollama-qwen4-35b-a3b-obliterated:latest|~37 ГБ
+qwen38-flash-next-coder-iq1-m|qwen38-flash-next-coder:iq1-m|evgenzt/ollama-qwen38-flash-next-coder-iq1-m:latest|~58,4 ГБ
+qwen25-coder-14b|qwen2.5-coder:14b-instruct-q4_K_M|evgenzt/ollama-qwen25-coder-14b:latest|~9 ГБ
+qwen3-coder-30b|qwen3-coder:30b-a3b-q4_K_M|evgenzt/ollama-qwen3-coder-30b:latest|~19 ГБ

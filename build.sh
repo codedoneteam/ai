@@ -48,12 +48,17 @@ if [[ "$MULTIARCH" == yes ]]; then
 fi
 
 build_image() {
-  local image="$1" file="$2" model="${3:-}" args=()
-  [[ -f "$ROOT/$file" ]] || { echo "Отсутствует: $file" >&2; return 1; }
+  local image="$1" file="$2" model="${3:-}" args=() platforms=linux/amd64,linux/arm64
   if [[ -n "$model" ]]; then args=(--build-arg "MODEL=$model"); fi
+  if [[ "$model" == qwen38-flash-next-coder:iq1-m ]]; then
+    file=Dockerfile.qwen38-coder
+    platforms=linux/amd64
+    if [[ "$MULTIARCH" != yes ]]; then args+=(--platform linux/amd64); fi
+  fi
+  [[ -f "$ROOT/$file" ]] || { echo "Отсутствует: $file" >&2; return 1; }
   echo "Сборка: $image ${model:+(модель: $model)}"
   if [[ "$MULTIARCH" == yes ]]; then
-    docker buildx build --platform linux/amd64,linux/arm64 --progress plain --push \
+    docker buildx build --platform "$platforms" --progress plain --push \
       -f "$ROOT/$file" ${args[@]+"${args[@]}"} -t "$image" "$ROOT"
   else
     "$ENGINE" build -f "$ROOT/$file" ${args[@]+"${args[@]}"} -t "$image" "$ROOT"
