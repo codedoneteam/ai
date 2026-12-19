@@ -58,6 +58,17 @@ ask() {
   printf '%s' "${answer:-$fallback}"
 }
 valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
+parse_context_length() {
+  local value="$1" factor=1
+  case "$value" in
+    *[kK]) factor=1024; value="${value%?}" ;;
+  esac
+  if [[ ! "$value" =~ ^[0-9]{1,10}$ ]] || (( 10#$value < 1 || 10#$value * factor > 2147483647 )); then
+    err 'Укажи положительное число токенов, например 16384 или 32K'
+    return 2
+  fi
+  printf '%s' "$((10#$value * factor))"
+}
 model_index() {
   local desired="$1" n
   for n in "${!IDS[@]}"; do
@@ -121,6 +132,8 @@ choose_parameters() {
   fi
   OLLAMA_PORT="$(ask 'Порт Ollama на хосте' "$(get_setting ollama_port 11434)")"
   valid_port "$OLLAMA_PORT" || { err 'Порт должен быть числом от 1 до 65535'; exit 2; }
+  val="$(ask 'Контекстное окно Ollama в токенах (например, 16K или 32768)' "$(get_setting ollama_context_length 32768)")"
+  OLLAMA_CONTEXT_LENGTH="$(parse_context_length "$val")"
   if [[ "$WEBUI_ENABLED" == yes && "$WEB_PORT" == "$OLLAMA_PORT" ]]; then
     err 'Порты WebUI и Ollama должны различаться'; exit 2
   fi
@@ -181,6 +194,7 @@ choose_parameters() {
     "$OLLAMA_PORT" "$WORKSPACE" "$CODEX_ENABLED" "$SEARCH_ENABLED" "$BROWSER_ENABLED" "$CODEX_BROWSER"
   printf '  Machinist: %s\n' "$MACHINIST_ENABLED"
   printf '  PI: %s\n' "$PI_ENABLED"
+  printf '  Контекст Ollama: %s токенов\n' "$OLLAMA_CONTEXT_LENGTH"
   if [[ "$MACHINIST_ENABLED" == yes ]]; then printf '  Адрес Machinist: http://127.0.0.1:%s\n' "$MACHINIST_PORT"; fi
   val="$(ask 'Запустить / обновить контейнеры? (yes/no)' 'yes')"
   [[ "$val" == yes ]] || { note 'Отменено. Контейнеры не изменены.'; exit 0; }
@@ -191,6 +205,7 @@ choose_parameters() {
   save_setting bind "$HOST_BIND"
   save_setting web_port "$WEB_PORT"
   save_setting ollama_port "$OLLAMA_PORT"
+  save_setting ollama_context_length "$OLLAMA_CONTEXT_LENGTH"
   save_setting workspace "$WORKSPACE"
   save_setting codex "$CODEX_ENABLED"
   save_setting pi "$PI_ENABLED"
@@ -213,6 +228,7 @@ load_saved() {
   HOST_BIND="$(get_setting bind 127.0.0.1)"
   WEB_PORT="$(get_setting web_port 3000)"
   OLLAMA_PORT="$(get_setting ollama_port 11434)"
+  OLLAMA_CONTEXT_LENGTH="$(parse_context_length "$(get_setting ollama_context_length 32768)")"
   WORKSPACE="$(get_setting workspace "$ROOT/workspace")"
   CODEX_ENABLED="$(get_setting codex yes)"
   PI_ENABLED="$(get_setting pi no)"
@@ -399,7 +415,7 @@ run_ollama() {
     -e OLLAMA_MODELS=/opt/ollama/models \
     -e OLLAMA_MAX_LOADED_MODELS=1 \
     -e OLLAMA_NUM_PARALLEL=1 \
-    -e OLLAMA_CONTEXT_LENGTH=32768 \
+    -e "OLLAMA_CONTEXT_LENGTH=$OLLAMA_CONTEXT_LENGTH" \
     --health-cmd 'ollama list >/dev/null 2>&1 || exit 1' \
     --health-interval 20s \
     ${gpu_args[@]+"${gpu_args[@]}"} ${pi_model_args[@]+"${pi_model_args[@]}"} "$MODEL_IMAGE" >/dev/null
@@ -690,6 +706,7 @@ stop_stack() {
 status_stack() {
   load_saved
   note "Текущая модель по настройкам: $MODEL_TAG"
+  printf 'Контекст Ollama по настройкам: %s токенов\n' "$OLLAMA_CONTEXT_LENGTH"
   "$ENGINE" ps -a --filter label=ai-universal-7=true --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
 }
 interactive_codex() {
@@ -700,14 +717,15 @@ interactive_codex() {
 interactive_pi() {
   load_saved
   exists_container "$PI_NAME" || { err 'PI не запущен. Сначала ./run.sh'; return 1; }
-  local model="$MODEL_TAG" endpoint=http://ollama:11434/v1
+  local model="$MODEL_TAG" endpoint=http://ollama:11434/v1 context="$OLLAMA_CONTEXT_LENGTH"
   if [[ "$MODEL_ID" == inkling-2-mini-q4 ]]; then
     exists_container "$PI_LORA_NAME" || { err 'Контейнер PI LoRA не запущен'; return 1; }
     model=inkling-pi
+    context=32768
     endpoint="http://$PI_LORA_NAME:8080/v1"
   fi
   "$ENGINE" exec -it --workdir /workspace -e "AIU_PI_MODEL=$model" -e "AIU_PI_ENDPOINT=$endpoint" \
-    "$PI_NAME" node /usr/local/lib/aiu-pi-launch.js "$@"
+    -e "AIU_PI_CONTEXT=$context" "$PI_NAME" node /usr/local/lib/aiu-pi-launch.js "$@"
 }
 switch_model() {
   local id="${1:-}" index old_id old_tag old_image
