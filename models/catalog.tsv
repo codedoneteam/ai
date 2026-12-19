@@ -11,3 +11,4 @@ qwen38-flash-next-coder-iq1-m|qwen38-flash-next-coder:iq1-m|evgenzt/ollama-qwen3
 qwen25-coder-14b|qwen2.5-coder:14b-instruct-q4_K_M|evgenzt/ollama-qwen25-coder-14b:latest|~9 ГБ
 qwen3-coder-30b|qwen3-coder:30b-a3b-q4_K_M|evgenzt/ollama-qwen3-coder-30b:latest|~19 ГБ
 inkling-2-mini-q4|robit/inkling-2-mini:q4-k-m|evgenzt/ollama-inkling-2-mini-q4:latest|~17 ГБ
+muse-glimmer-1.5-q4|muse-glimmer-1.5:30b-q4_K|evgenzt/ollama-muse-glimmer-1.5-q4:latest|~19,2 ГБ (GGUF Q4_K)

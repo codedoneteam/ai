@@ -50,6 +50,9 @@ fi
 build_image() {
   local image="$1" file="$2" model="${3:-}" args=() platforms=linux/amd64,linux/arm64
   if [[ -n "$model" ]]; then args=(--build-arg "MODEL=$model"); fi
+  if [[ "$model" == muse-glimmer-1.5:30b-q4_K ]]; then
+    args+=(--build-arg OLLAMA_IMAGE=docker.io/ollama/ollama:0.40.24)
+  fi
   if [[ "$model" == qwen38-flash-next-coder:iq1-m ]]; then
     file=Dockerfile.qwen38-coder
     platforms=linux/amd64

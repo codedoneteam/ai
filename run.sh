@@ -86,6 +86,8 @@ validate_runtime() {
 select_model_image() {
   if [[ "$GPU" == mac-vulkan ]]; then
     MODEL_IMAGE="${MODEL_IMAGE%:*}:mac-vulkan"
+  elif [[ "$MODEL_ID" == muse-glimmer-1.5-q4 && "$GPU" == nvidia ]]; then
+    MODEL_IMAGE="${MODEL_IMAGE%:*}:nvidia"
   fi
 }
 choose_parameters() {
@@ -141,9 +143,17 @@ choose_parameters() {
   if [[ "$ENGINE" == podman && "$(uname -s)" == Darwin ]]; then
     printf '%s\n' '  Podman machine: путь должен быть доступен внутри виртуальной машины (общий каталог macOS).' >&2
   fi
-  CODEX_ENABLED="$(ask 'Запускать контейнер Codex (yes/no)' "$(get_setting codex yes)")"
+  local codex_default pi_default
+  if [[ "$MODEL_ID" == muse-glimmer-1.5-q4 ]]; then
+    codex_default=no
+    pi_default=yes
+  else
+    codex_default="$(get_setting codex yes)"
+    pi_default="$(get_setting pi no)"
+  fi
+  CODEX_ENABLED="$(ask 'Запускать контейнер Codex (yes/no)' "$codex_default")"
   case "$CODEX_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
-  PI_ENABLED="$(ask 'Запускать контейнер PI (yes/no)' "$(get_setting pi no)")"
+  PI_ENABLED="$(ask 'Запускать контейнер PI (yes/no)' "$pi_default")"
   case "$PI_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
   MACHINIST_ENABLED="$(ask 'Запускать Machinist (yes/no)' "$(get_setting machinist no)")"
   case "$MACHINIST_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
@@ -214,12 +224,12 @@ load_saved() {
 }
 image_present() { "$ENGINE" image inspect "$1" >/dev/null 2>&1; }
 ensure_model_image() {
-  if [[ "$MODEL_ID" == qwen38-flash-next-coder-iq1-m ]]; then
+  if [[ "$MODEL_ID" == qwen38-flash-next-coder-iq1-m || ( "$MODEL_ID" == muse-glimmer-1.5-q4 && "$GPU" == nvidia ) ]]; then
     local arch
     [[ "$GPU" != mac-vulkan ]] || { err 'Эта модель доступна только для linux/amd64, без Mac Vulkan'; return 1; }
     if [[ "$ENGINE" == podman ]]; then arch="$("$ENGINE" info --format '{{.Host.Arch}}')"
     else arch="$("$ENGINE" info --format '{{.Architecture}}')"; fi
-    case "$arch" in amd64|x86_64) ;; *) err 'Эта модель доступна только для linux/amd64'; return 1 ;; esac
+    case "$arch" in amd64|x86_64) ;; *) err "Для $MODEL_ID в режиме $GPU нужен linux/amd64"; return 1 ;; esac
   fi
   image_present "$MODEL_IMAGE" && return 0
   if [[ "$GPU" == mac-vulkan ]]; then
@@ -229,15 +239,21 @@ ensure_model_image() {
     return 0
   fi
   note "Образ модели отсутствует локально: $MODEL_IMAGE"
-  local answer
-  answer="$(ask 'Действие (build/pull/cancel)' build)"
+  local answer default_action=build
+  if [[ "$MODEL_ID" == muse-glimmer-1.5-q4 ]]; then default_action=pull; fi
+  answer="$(ask 'Действие (build/pull/cancel)' "$default_action")"
   case "$answer" in
     build)
       note 'Скачивание весов происходит при сборке, модель сохраняется В СЛОЯХ образа.'
-      local model_dockerfile=Dockerfile.ollama
-      if [[ "$MODEL_ID" == qwen38-flash-next-coder-iq1-m ]]; then model_dockerfile=Dockerfile.qwen38-coder; fi
-      "$ENGINE" build -f "$ROOT/$model_dockerfile" \
-        --build-arg "MODEL=$MODEL_TAG" -t "$MODEL_IMAGE" "$ROOT"
+      if [[ "$MODEL_ID" == muse-glimmer-1.5-q4 ]]; then
+        "$ROOT/build.sh" --engine "$ENGINE" --model "$MODEL_ID"
+        if [[ "$GPU" == nvidia ]]; then "$ENGINE" tag "${MODEL_IMAGE%:*}:latest" "$MODEL_IMAGE"; fi
+      else
+        local model_dockerfile=Dockerfile.ollama
+        if [[ "$MODEL_ID" == qwen38-flash-next-coder-iq1-m ]]; then model_dockerfile=Dockerfile.qwen38-coder; fi
+        "$ENGINE" build -f "$ROOT/$model_dockerfile" \
+          --build-arg "MODEL=$MODEL_TAG" -t "$MODEL_IMAGE" "$ROOT"
+      fi
       ;;
     pull) "$ENGINE" pull "$MODEL_IMAGE" ;;
     cancel) exit 0 ;;

@@ -164,6 +164,26 @@ nvidia-smi
 
 Порядок настройки виртуальной машины и запуска сервисов описан в [руководстве по развёртыванию в Google Cloud](GOOGLE_CLOUD_DEPLOY_RU.md).
 
+## Muse Glimmer 1.5 GGUF Q4
+
+В `./run.sh` выберите `muse-glimmer-1.5-q4`. Образ содержит [Muse Glimmer 1.5 30B Q4_K](https://ollama.com/library/muse-glimmer-1.5:30b-q4_K) вместе с проектором и черновой моделью DFlash, всего около 19,2 ГБ весов.
+
+Для Muse диалог предлагает PI (`yes`) и Codex (`no`). Чтобы выбрать только Codex, ответьте `yes` для Codex и `no` для PI. Можно включить оба. После запуска откройте нужный клиент через `./run.sh --pi` или `./run.sh --codex`. PI подключается к Ollama напрямую. Команда `--switch` сохраняет состав запущенных клиентов.
+
+| Режим | Тег в `evgenzt/ollama-muse-glimmer-1.5-q4` | Архитектура |
+|---|---|---|
+| CPU | `latest` | Linux AMD64 и ARM64 |
+| NVIDIA | `nvidia` | Linux AMD64 с CUDA |
+| Mac Vulkan | `mac-vulkan` | Linux ARM64 с Vulkan в Podman VM |
+
+Для локальной сборки версии Mac Vulkan на Apple Silicon выполните
+
+```bash
+./build.sh --engine podman --model muse-glimmer-1.5-q4
+podman build --build-arg MUSE_IMAGE=evgenzt/ollama-muse-glimmer-1.5-q4:latest \
+  -f Dockerfile.muse-vulkan -t evgenzt/ollama-muse-glimmer-1.5-q4:mac-vulkan .
+```
+
 ## PI и адаптер Inkling
 
 При запуске `./run.sh` можно включить контейнер PI. Команда `./run.sh --pi` открывает PI в той же папке с кодом, которая подключена к Codex. PI имеет право изменять файлы в этой папке. История и настройки сохраняются в томе `aiu7_pi_data`.

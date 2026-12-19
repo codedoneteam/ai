@@ -1,0 +1,18 @@
+# Добавляет ARM64 Vulkan к образу Muse с той же версией Ollama.
+ARG MUSE_IMAGE=evgenzt/ollama-muse-glimmer-1.5-q4:arm64
+FROM docker.io/library/ubuntu:24.04 AS vulkan
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates curl git cmake ninja-build build-essential glslc libvulkan-dev spirv-headers spirv-tools
+WORKDIR /src
+RUN curl -fsSL --retry 4 https://github.com/ollama/ollama/archive/refs/tags/v0.40.24.tar.gz -o /tmp/ollama.tar.gz \
+    && tar -xzf /tmp/ollama.tar.gz --strip-components=1 \
+    && cmake -S llama/server --preset vulkan -G Ninja \
+    && cmake --build build/llama-server-vulkan --parallel 5 \
+    && cmake --install build/llama-server-vulkan --component llama-server --strip \
+    && test -n "$(find dist/lib/ollama -name 'libggml-vulkan.so*' -print -quit)"
+
+FROM ${MUSE_IMAGE}
+RUN apt-get update && apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=vulkan /src/dist/lib/ollama/ /usr/lib/ollama/
+ENV OLLAMA_VULKAN=1
