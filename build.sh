@@ -90,6 +90,8 @@ else
   fi
   if [[ "$TARGET" == all || "$TARGET" == services ]]; then
     build_image evgenzt/codex:latest Dockerfile.codex
+    build_image evgenzt/pi:latest Dockerfile.pi
+    "$ROOT/pi/build-lora.sh" "$ENGINE" evgenzt/pi-inkling-lora:latest ghcr.io/ggml-org/llama.cpp:server "$MULTIARCH" "$PUSH"
     build_image evgenzt/machinist:latest Dockerfile.machinist
     build_image evgenzt/open-webui:latest Dockerfile.webui
     build_image evgenzt/ollama-embeddings:latest Dockerfile.ollama nomic-embed-text

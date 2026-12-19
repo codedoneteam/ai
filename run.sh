@@ -27,6 +27,12 @@ MACHINIST_NAME=aiu7_machinist
 MACHINIST_VOLUME=aiu7_machinist_data
 WEBUI_VOLUME=aiu7_webui_data
 CODEX_VOLUME=aiu7_codex_data
+PI_NAME=aiu7_pi
+PI_IMAGE=evgenzt/pi:latest
+PI_VOLUME=aiu7_pi_data
+PI_LORA_NAME=aiu7_pi_lora
+PI_LORA_IMAGE=evgenzt/pi-inkling-lora
+PI_MODELS_VOLUME=aiu7_pi_inkling_models
 
 mkdir -p "$SETTINGS"
 chmod 700 "$SETTINGS"
@@ -137,6 +143,8 @@ choose_parameters() {
   fi
   CODEX_ENABLED="$(ask 'Запускать контейнер Codex (yes/no)' "$(get_setting codex yes)")"
   case "$CODEX_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
+  PI_ENABLED="$(ask 'Запускать контейнер PI (yes/no)' "$(get_setting pi no)")"
+  case "$PI_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
   MACHINIST_ENABLED="$(ask 'Запускать Machinist (yes/no)' "$(get_setting machinist no)")"
   case "$MACHINIST_ENABLED" in yes|no) ;; *) err 'Выбери yes или no'; exit 2 ;; esac
   MACHINIST_PORT="$(get_setting machinist_port 7331)"
@@ -162,6 +170,7 @@ choose_parameters() {
   printf '  Ollama: http://127.0.0.1:%s\n  Папка с кодом (host -> container): %s -> /workspace (rw)\n  Codex: %s\n  SearXNG: %s\n  Headless Browser: %s\n  Codex + MCP: %s\n' \
     "$OLLAMA_PORT" "$WORKSPACE" "$CODEX_ENABLED" "$SEARCH_ENABLED" "$BROWSER_ENABLED" "$CODEX_BROWSER"
   printf '  Machinist: %s\n' "$MACHINIST_ENABLED"
+  printf '  PI: %s\n' "$PI_ENABLED"
   if [[ "$MACHINIST_ENABLED" == yes ]]; then printf '  Адрес Machinist: http://127.0.0.1:%s\n' "$MACHINIST_PORT"; fi
   val="$(ask 'Запустить / обновить контейнеры? (yes/no)' 'yes')"
   [[ "$val" == yes ]] || { note 'Отменено. Контейнеры не изменены.'; exit 0; }
@@ -174,6 +183,7 @@ choose_parameters() {
   save_setting ollama_port "$OLLAMA_PORT"
   save_setting workspace "$WORKSPACE"
   save_setting codex "$CODEX_ENABLED"
+  save_setting pi "$PI_ENABLED"
   save_setting machinist "$MACHINIST_ENABLED"
   save_setting machinist_port "$MACHINIST_PORT"
   save_setting search "$SEARCH_ENABLED"
@@ -195,6 +205,7 @@ load_saved() {
   OLLAMA_PORT="$(get_setting ollama_port 11434)"
   WORKSPACE="$(get_setting workspace "$ROOT/workspace")"
   CODEX_ENABLED="$(get_setting codex yes)"
+  PI_ENABLED="$(get_setting pi no)"
   MACHINIST_ENABLED="$(get_setting machinist no)"
   MACHINIST_PORT="$(get_setting machinist_port 7331)"
   SEARCH_ENABLED="$(get_setting search yes)"
@@ -289,6 +300,24 @@ ensure_embeddings_image() {
 ensure_browser_image() { [[ "$BROWSER_ENABLED" != yes ]] || ensure_optional_image "$BROWSER_IMAGE" Dockerfile.browser; }
 ensure_machinist_image() { [[ "$MACHINIST_ENABLED" != yes ]] || ensure_optional_image "$MACHINIST_IMAGE" Dockerfile.machinist; }
 ensure_search_image() { [[ "$SEARCH_ENABLED" != yes ]] || ensure_optional_image "$SEARXNG_IMAGE" Dockerfile.searxng; }
+ensure_pi_images() {
+  [[ "$PI_ENABLED" == yes ]] || return 0
+  ensure_optional_image "$PI_IMAGE" Dockerfile.pi build
+  [[ "$MODEL_ID" == inkling-2-mini-q4 ]] || return 0
+  local tag=latest base=ghcr.io/ggml-org/llama.cpp:server answer
+  case "$GPU" in
+    nvidia) tag=nvidia; base=ghcr.io/ggml-org/llama.cpp:server-cuda ;;
+    mac-vulkan) tag=mac-vulkan; base=ghcr.io/ggml-org/llama.cpp:server-vulkan ;;
+  esac
+  image_present "$PI_LORA_IMAGE:$tag" && return 0
+  answer="$(ask "Образ PI LoRA отсутствует. Действие (build/pull/cancel)" build)"
+  case "$answer" in
+    build) "$ROOT/pi/build-lora.sh" "$ENGINE" "$PI_LORA_IMAGE:$tag" "$base" ;;
+    pull) "$ENGINE" pull "$PI_LORA_IMAGE:$tag" ;;
+    cancel) exit 0 ;;
+    *) err 'Допустимо: build/pull/cancel'; return 2 ;;
+  esac
+}
 ensure_secret() {
   local name="$1" value
   if [[ -s "$SETTINGS/$name" ]]; then return 0; fi
@@ -314,6 +343,9 @@ prepare_storage() {
     "$ENGINE" volume inspect "$WEBUI_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$WEBUI_VOLUME" >/dev/null
   fi
   "$ENGINE" volume inspect "$CODEX_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$CODEX_VOLUME" >/dev/null
+  if [[ "$PI_ENABLED" == yes ]]; then
+    "$ENGINE" volume inspect "$PI_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$PI_VOLUME" >/dev/null
+  fi
   if [[ "$MACHINIST_ENABLED" == yes ]]; then
     "$ENGINE" volume inspect "$MACHINIST_VOLUME" >/dev/null 2>&1 || "$ENGINE" volume create "$MACHINIST_VOLUME" >/dev/null
   fi
@@ -322,7 +354,7 @@ prepare_storage() {
   fi
 }
 run_ollama() {
-  local gpu_args=()
+  local gpu_args=() pi_model_args=()
   case "$GPU" in
     cpu) ;;
     nvidia)
@@ -334,6 +366,13 @@ run_ollama() {
       ;;
     *) err 'Недопустимый GPU'; return 2 ;;
   esac
+  if [[ "$PI_ENABLED" == yes && "$MODEL_ID" == inkling-2-mini-q4 ]]; then
+    local image_id
+    image_id="$("$ENGINE" image inspect --format '{{.Id}}' "$MODEL_IMAGE")"
+    image_id="${image_id#sha256:}"
+    PI_MODELS_VOLUME="aiu7_pi_inkling_models_${image_id:0:12}"
+    pi_model_args=(-v "$PI_MODELS_VOLUME:/opt/ollama/models")
+  fi
   "$ENGINE" run -d \
     --name "$OLLAMA_NAME" \
     --network "$NETWORK" --network-alias ollama \
@@ -347,7 +386,47 @@ run_ollama() {
     -e OLLAMA_CONTEXT_LENGTH=32768 \
     --health-cmd 'ollama list >/dev/null 2>&1 || exit 1' \
     --health-interval 20s \
-    "${gpu_args[@]}" "$MODEL_IMAGE" >/dev/null
+    ${gpu_args[@]+"${gpu_args[@]}"} ${pi_model_args[@]+"${pi_model_args[@]}"} "$MODEL_IMAGE" >/dev/null
+}
+run_pi_lora() {
+  [[ "$PI_ENABLED" == yes && "$MODEL_ID" == inkling-2-mini-q4 ]] || return 0
+  local tag=latest layers=0 gpu_args=()
+  case "$GPU" in
+    nvidia)
+      tag=nvidia; layers=999
+      if [[ "$ENGINE" == docker ]]; then gpu_args=(--gpus all)
+      else gpu_args=(--device nvidia.com/gpu=all); fi ;;
+    mac-vulkan) tag=mac-vulkan; layers=999; gpu_args=(--device /dev/dri:/dev/dri) ;;
+  esac
+  "$ENGINE" run -d --name "$PI_LORA_NAME" --network "$NETWORK" \
+    --restart unless-stopped --label ai-universal-7=true \
+    -e "AIU_GPU_LAYERS=$layers" -v "$PI_MODELS_VOLUME:/models:ro" \
+    ${gpu_args[@]+"${gpu_args[@]}"} "$PI_LORA_IMAGE:$tag" >/dev/null
+}
+run_pi() {
+  "$ENGINE" run -d --name "$PI_NAME" --network "$NETWORK" \
+    --restart unless-stopped --label ai-universal-7=true --workdir /workspace \
+    -v "$PI_VOLUME:/home/node/.pi" \
+    --mount "type=bind,source=${WORKSPACE},target=/workspace" \
+    "$PI_IMAGE" >/dev/null
+}
+wait_pi_lora() {
+  [[ "$PI_ENABLED" == yes && "$MODEL_ID" == inkling-2-mini-q4 ]] || return 0
+  local n running
+  for ((n=1; n<=300; n++)); do
+    running="$("$ENGINE" inspect --format '{{.State.Running}}' "$PI_LORA_NAME" 2>/dev/null || true)"
+    if [[ "$running" != true ]]; then
+      err 'Контейнер PI LoRA завершился. Последние логи:'
+      "$ENGINE" logs --tail 60 "$PI_LORA_NAME" >&2 || true
+      return 1
+    fi
+    if "$ENGINE" exec "$PI_NAME" node -e \
+      'fetch("http://aiu7_pi_lora:8080/health", {signal: AbortSignal.timeout(1500)}).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))' \
+      >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  err 'Сервер PI LoRA не стал доступен. Проверь ./run.sh --logs pi-lora'
+  return 1
 }
 wait_ollama() {
   local n
@@ -499,6 +578,7 @@ show_machinist_token() {
 start_stack() {
   ensure_model_image
   ensure_codex_image
+  ensure_pi_images
   ensure_machinist_image
   if [[ "$WEBUI_ENABLED" == yes ]]; then
     ensure_webui_image
@@ -511,6 +591,8 @@ start_stack() {
   prepare_storage
   # Образ Ollama содержит только выбранную модель, никаких model volumes.
   remove_container "$CODEX_NAME"
+  remove_container "$PI_NAME"
+  remove_container "$PI_LORA_NAME"
   remove_container "$MACHINIST_NAME"
   remove_container "$WEBUI_NAME"
   remove_container "$OLLAMA_NAME"
@@ -528,6 +610,15 @@ start_stack() {
   note 'Запуск Ollama...'
   run_ollama
   wait_ollama || exit 1
+  if [[ "$PI_ENABLED" == yes ]]; then
+    if [[ "$MODEL_ID" == inkling-2-mini-q4 ]]; then
+      note 'Запуск Inkling с адаптером PI LoRA...'
+      run_pi_lora
+    fi
+    note 'Запуск контейнера PI...'
+    run_pi
+    wait_pi_lora || return 1
+  fi
   if [[ "$WEBUI_ENABLED" == yes ]]; then
     note 'Запуск модели эмбеддингов...'
     run_embeddings
@@ -549,6 +640,7 @@ start_stack() {
   if [[ "$WEBUI_ENABLED" == yes ]]; then printf 'WebUI: http://%s:%s\n' "$HOST_BIND" "$WEB_PORT"; fi
   printf 'API Ollama: http://127.0.0.1:%s\n' "$OLLAMA_PORT"
   if [[ "$CODEX_ENABLED" == yes ]]; then printf 'Codex: ./run.sh --codex\n'; fi
+  if [[ "$PI_ENABLED" == yes ]]; then printf 'PI: ./run.sh --pi\n'; fi
   if [[ "$MACHINIST_ENABLED" == yes ]]; then
     printf 'Machinist: http://127.0.0.1:%s\nТокен входа в Machinist: ' "$MACHINIST_PORT"
     "$ENGINE" exec "$MACHINIST_NAME" cat /data/.machinist/aiu7-operator.token
@@ -569,6 +661,8 @@ start_stack() {
 stop_stack() {
   load_saved
   remove_container "$MACHINIST_NAME"
+  remove_container "$PI_NAME"
+  remove_container "$PI_LORA_NAME"
   remove_container "$CODEX_NAME"
   remove_container "$WEBUI_NAME"
   remove_container "$OLLAMA_NAME"
@@ -586,6 +680,18 @@ interactive_codex() {
   load_saved
   exists_container "$CODEX_NAME" || { err 'Codex не запущен. Сначала ./run.sh'; exit 1; }
   "$ENGINE" exec -it --workdir /workspace "$CODEX_NAME" codex -m "$MODEL_TAG" "$@"
+}
+interactive_pi() {
+  load_saved
+  exists_container "$PI_NAME" || { err 'PI не запущен. Сначала ./run.sh'; return 1; }
+  local model="$MODEL_TAG" endpoint=http://ollama:11434/v1
+  if [[ "$MODEL_ID" == inkling-2-mini-q4 ]]; then
+    exists_container "$PI_LORA_NAME" || { err 'Контейнер PI LoRA не запущен'; return 1; }
+    model=inkling-pi
+    endpoint="http://$PI_LORA_NAME:8080/v1"
+  fi
+  "$ENGINE" exec -it --workdir /workspace -e "AIU_PI_MODEL=$model" -e "AIU_PI_ENDPOINT=$endpoint" \
+    "$PI_NAME" node /usr/local/lib/aiu-pi-launch.js "$@"
 }
 switch_model() {
   local id="${1:-}" index old_id old_tag old_image
@@ -610,19 +716,22 @@ switch_model() {
     return 0
   fi
   ensure_model_image
+  ensure_pi_images
   note "Переключение $old_tag => $MODEL_TAG. Перезапускается только Ollama."
   remove_container "$OLLAMA_NAME"
-  if run_ollama && wait_ollama; then
+  remove_container "$PI_LORA_NAME"
+  if run_ollama && wait_ollama && run_pi_lora && wait_pi_lora; then
     save_setting model "$MODEL_ID"
     note "Переключено: $MODEL_TAG. Контейнеры WebUI и Codex сохранены."
     return 0
   fi
   err 'Новая Ollama не запустилась. Возвращаем прежнюю модель.'
+  remove_container "$PI_LORA_NAME"
   remove_container "$OLLAMA_NAME"
   MODEL_ID="$old_id"
   MODEL_TAG="$old_tag"
   MODEL_IMAGE="$old_image"
-  if run_ollama && wait_ollama; then
+  if run_ollama && wait_ollama && run_pi_lora && wait_pi_lora; then
     note "Восстановлена прежняя модель: $old_tag"
   else
     err 'Не удалось восстановить Ollama. Проверь логи через ./run.sh --logs ollama'
@@ -644,10 +753,12 @@ show_logs() {
     embeddings) name="$EMBEDDINGS_NAME" ;;
     webui) name="$WEBUI_NAME" ;;
     codex) name="$CODEX_NAME" ;;
+    pi) name="$PI_NAME" ;;
+    pi-lora) name="$PI_LORA_NAME" ;;
     machinist) name="$MACHINIST_NAME" ;;
     browser) name="$BROWSER_NAME" ;;
     searxng|search) name="$SEARCH_NAME" ;;
-    *) err 'Логи: ollama|embeddings|webui|codex|machinist|browser|searxng'; return 2 ;;
+    *) err 'Логи: ollama|embeddings|webui|codex|pi|pi-lora|machinist|browser|searxng'; return 2 ;;
   esac
   "$ENGINE" logs --tail 100 "$name"
 }
@@ -669,10 +780,11 @@ help_text() {
 ./run.sh --list                   — модели и их ID
 ./run.sh --switch MODEL_ID        — сменить модель, не перезапуская WebUI/Codex
 ./run.sh --codex [ARGS...]        — открыть Codex с выбранной моделью
+./run.sh --pi [ARGS...]           — открыть PI с выбранной моделью
 ./run.sh --machinist-token        — показать токен входа в Machinist
 ./run.sh --status                 — состояние контейнеров
 ./run.sh --check                  — проверить Ollama и активную модель
-./run.sh --logs [ollama|embeddings|webui|codex|machinist|browser|searxng] — последние логи
+./run.sh --logs [ollama|embeddings|webui|codex|pi|pi-lora|machinist|browser|searxng] — последние логи
 ./run.sh --stop                   — остановить контейнеры, сохранив образы и volumes
 ./build.sh                        — собрать все отдельные образы
 ./build.sh --model ID             — собрать только выбранную модель
@@ -685,6 +797,7 @@ main() {
   case "${1:-}" in
     ''|--start) choose_parameters; start_stack ;;
     --codex) shift; interactive_codex "$@" ;;
+    --pi) shift; interactive_pi "$@" ;;
     --machinist-token) show_machinist_token ;;
     --status) status_stack ;;
     --stop) stop_stack ;;

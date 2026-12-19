@@ -1,0 +1,10 @@
+FROM node:22-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 ripgrep \
+    && rm -rf /var/lib/apt/lists/* \
+    && npm install -g --ignore-scripts @earendil-works/pi-coding-agent \
+    && mkdir -p /home/node/.pi/agent /workspace \
+    && chown -R node:node /home/node/.pi /workspace
+COPY --chown=node:node pi/launch.js /usr/local/lib/aiu-pi-launch.js
+USER node
+WORKDIR /workspace
+CMD ["sleep", "infinity"]
