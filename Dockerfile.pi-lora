@@ -1,0 +1,5 @@
+ARG LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server
+FROM ${LLAMA_IMAGE}
+COPY adapter.gguf /opt/pi-adapter/adapter.gguf
+COPY lora-server.sh /opt/pi-adapter/lora-server.sh
+ENTRYPOINT ["/bin/sh", "/opt/pi-adapter/lora-server.sh"]

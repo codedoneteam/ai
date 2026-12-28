@@ -1,0 +1,17 @@
+use_default_settings: true
+
+general:
+  debug: false
+  instance_name: "AI Universal internal search"
+
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json
+
+server:
+  # Заменяется через SEARXNG_SECRET из .runtime-settings.
+  secret_key: "replaced-by-SEARXNG_SECRET-environment"
+  limiter: false
+  image_proxy: false

@@ -1,0 +1,40 @@
+# syntax=docker/dockerfile:1
+ARG OLLAMA_IMAGE=ollama/ollama:latest
+FROM --platform=$BUILDPLATFORM ${OLLAMA_IMAGE} AS modelstore
+ARG MODEL=qwen38-flash-next-coder:iq1-m
+ARG MODEL_REVISION=bba88856f8c3c0c9e40e45f82d05e228b814ac43
+ENV OLLAMA_MODELS=/opt/ollama/models \
+    OLLAMA_HOST=127.0.0.1:11434
+RUN set -eu; \
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates aria2 && rm -rf /var/lib/apt/lists/*; \
+    mkdir -p /tmp/qwen38 "$OLLAMA_MODELS"; \
+    url="https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF/resolve/${MODEL_REVISION}/IQ1_M"; \
+    for part in 00001 00002; do \
+      name="Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-${part}-of-00002.gguf"; \
+      aria2c --console-log-level=warn --summary-interval=1200 --max-tries=0 --retry-wait=5 -x 8 -s 8 -d /tmp/qwen38 -o "$name" "$url/$name"; \
+      case "$part" in \
+        00001) sha=bfa3644db4adfff072fc946c20994f2909d2cf89879d83f80a4c811d4016c211 ;; \
+        00002) sha=316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113 ;; \
+      esac; \
+      printf '%s  %s\n' "$sha" "/tmp/qwen38/$name" | sha256sum -c -; \
+    done; \
+    printf 'FROM /tmp/qwen38/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-*.gguf\n' > /tmp/qwen38/Modelfile; \
+    ollama serve > /tmp/ollama-build.log 2>&1 & server_pid=$!; \
+    trap 'kill "$server_pid" 2>/dev/null || true' EXIT; \
+    attempts=0; until ollama list >/dev/null 2>&1; do \
+      attempts=$((attempts + 1)); \
+      if [ "$attempts" -ge 120 ]; then cat /tmp/ollama-build.log; exit 1; fi; sleep 2; \
+    done; \
+    ollama create "$MODEL" -f /tmp/qwen38/Modelfile; \
+    ollama show "$MODEL" >/dev/null; \
+    kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; \
+    rm -rf /tmp/qwen38 /tmp/ollama-build.log
+
+FROM ${OLLAMA_IMAGE}
+ARG MODEL=qwen38-flash-next-coder:iq1-m
+LABEL ai.model="$MODEL"
+ENV OLLAMA_MODELS=/opt/ollama/models OLLAMA_HOST=0.0.0.0:11434
+COPY --from=modelstore /opt/ollama/models/ /opt/ollama/models/
+EXPOSE 11434
+ENTRYPOINT ["/bin/ollama"]
+CMD ["serve"]

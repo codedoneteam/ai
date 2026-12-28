@@ -1,0 +1,11 @@
+.git
+.gitignore
+.runtime-settings/
+honcho-data/
+funes-data/
+.gitea/
+**/.gitea/
+workspace/
+README.md
+GOOGLE_CLOUD_DEPLOY_RU.md
+*.zip

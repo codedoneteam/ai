@@ -1,0 +1,16 @@
+FROM node:22-bookworm-slim
+ARG FUNES_VERSION=1.15.0
+ARG E5_REVISION=614241f622f53c4eeff9890bdc4f31cfecc418b3
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL https://huggingface.co/buckets/huggingface/funes/resolve/install.sh -o /tmp/install-funes \
+    && sh /tmp/install-funes -v "$FUNES_VERSION" -b /usr/local/bin \
+    && rm /tmp/install-funes \
+    && mkdir -p /opt/funes-cache/hub/models--intfloat--multilingual-e5-small/snapshots/$E5_REVISION \
+    && for file in tokenizer.json model.safetensors; do \
+      curl --retry 5 --retry-all-errors -fsSL "https://huggingface.co/intfloat/multilingual-e5-small/resolve/$E5_REVISION/$file" \
+        -o "/opt/funes-cache/hub/models--intfloat--multilingual-e5-small/snapshots/$E5_REVISION/$file"; \
+    done \
+    && chmod -R a+rX /opt/funes-cache
+ENV HF_HOME=/opt/funes-cache
+CMD ["funes", "--help"]

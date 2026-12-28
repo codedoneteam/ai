@@ -1,0 +1,35 @@
+# Добавляет ARM64 Vulkan к образу Muse с той же версией Ollama.
+ARG MUSE_IMAGE=evgenzt/ollama-muse-glimmer-1.5-q4:arm64
+FROM docker.io/library/ubuntu:24.04 AS vulkan
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates curl git cmake ninja-build build-essential glslc libvulkan-dev spirv-headers spirv-tools
+WORKDIR /src
+RUN curl -fsSL --retry 4 https://github.com/ollama/ollama/archive/refs/tags/v0.40.25-rc0.tar.gz -o /tmp/ollama.tar.gz \
+    && tar -xzf /tmp/ollama.tar.gz --strip-components=1 \
+    && cmake -S llama/server --preset vulkan -G Ninja \
+    && cmake --build build/llama-server-vulkan --parallel 5 \
+    && cmake --install build/llama-server-vulkan --component llama-server --strip \
+    && test -n "$(find dist/lib/ollama -name 'libggml-vulkan.so*' -print -quit)"
+
+# В Ubuntu 24.04 штатный драйвер Venus не учитывает выравнивание памяти libkrun.
+FROM docker.io/library/ubuntu:24.04 AS venus
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential ca-certificates curl xz-utils patch meson ninja-build python3-mako python3-yaml \
+    python3-packaging python3-ply libdrm-dev libexpat1-dev libzstd-dev zlib1g-dev bison flex glslang-tools pkg-config git
+WORKDIR /mesa
+RUN curl -fsSL --retry 4 https://files.pythonhosted.org/packages/e5/2b/46bda4ef5a7ae4135dbfe27fc0368c44e5a349a897a54fdf2cedb8dcb66e/meson-1.7.2-py3-none-any.whl -o /tmp/meson.whl \
+    && echo '82c6818dc81743c96de3a458f06175776ebfde4081195ea31ea6971838f25e38  /tmp/meson.whl' | sha256sum -c - \
+    && python3 -m zipfile -e /tmp/meson.whl /tmp/meson
+RUN curl -fsSL --retry 4 https://archive.mesa3d.org/mesa-26.3.2.tar.xz -o /tmp/mesa.tar.xz \
+    && echo 'a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d  /tmp/mesa.tar.xz' | sha256sum -c - \
+    && tar -xJf /tmp/mesa.tar.xz --strip-components=1
+RUN PYTHONPATH=/tmp/meson python3 -m mesonbuild.mesonmain setup out --buildtype=release -Dplatforms= -Dgallium-drivers= -Dvulkan-drivers=virtio \
+    -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled -Dopengl=false \
+    && ninja -C out -j 5 src/virtio/vulkan/libvulkan_virtio.so
+
+FROM ${MUSE_IMAGE}
+RUN apt-get update && apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=vulkan /src/dist/lib/ollama/ /usr/lib/ollama/
+COPY --from=venus /mesa/out/src/virtio/vulkan/libvulkan_virtio.so /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so
+ENV OLLAMA_VULKAN=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json

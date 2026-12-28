@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="492" viewBox="0 0 1000 492" role="img" aria-labelledby="title description" xml:lang="ru">
+  <title id="title">AI Universal — обработка запросов и доступ к сети</title>
+  <desc id="description">Open WebUI и Codex CLI направляют запросы в локальный сервер Ollama. Для базы знаний используется nomic-embed-text. Codex читает и изменяет файлы в /workspace. Поиск через SearXNG и посещение внешних сайтов через Playwright MCP требуют доступа в интернет.</desc>
+  <style>
+    text { font-family: Arial, "DejaVu Sans", sans-serif; fill: #f5faff; font-size: 23px; font-weight: 700 }
+    .note { fill: #bdcfe1; font-size: 19px; font-weight: 400 }
+    .heading { font-size: 17px; letter-spacing: 1.8px; fill: #72e7cf }
+    .outline { fill: none; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round }
+    .blue { stroke: #91bfff }
+    .green { stroke: #72e7cf }
+    .amber { stroke: #ffcc85 }
+  </style>
+  <rect width="1000" height="492" rx="20" fill="#0e1c30"/>
+  <text class="heading" x="36" y="46">ЛОКАЛЬНАЯ ОБРАБОТКА</text>
+  <text class="note" text-anchor="end" x="964" y="46">Docker / Podman</text>
+  <path d="M36 69H964" stroke="#30455b"/>
+
+  <!-- Дополнительные локальные ресурсы -->
+  <g class="outline blue" transform="translate(128 94)">
+    <path d="M0 10v32c0 13 54 13 54 0V10" fill="#1e3a58"/>
+    <ellipse cx="27" cy="10" rx="27" ry="10" fill="#294968"/>
+    <path d="M0 26c0 13 54 13 54 0"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="155" y="178">База знаний</text>
+    <text class="note" x="155" y="204">nomic-embed-text</text>
+  </g>
+  <g class="outline blue" transform="translate(123 236)">
+    <path d="M0 42V4Q0 0 4 0H24L32 8H60Q64 8 64 12V42Q64 46 60 46H4Q0 46 0 42Z" fill="#1e3a58"/>
+    <path d="M1 15H63M22 24l-6 6 6 6m20-12 6 6-6 6m-7-15-6 18"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="155" y="314">Файлы проекта</text>
+    <text class="note" x="155" y="340">/workspace</text>
+  </g>
+
+  <!-- Интерфейсы -->
+  <g transform="translate(384 94)">
+    <rect class="outline blue" width="84" height="53" rx="6" fill="#192f4b"/>
+    <path d="M1 14H83" stroke="#91bfff" stroke-width="2"/>
+    <path class="outline blue" d="M9 7h1m6 0h1m6 0h1M13 25H48M13 33H35"/>
+    <rect x="44" y="38" width="28" height="6" rx="3" fill="#72e7cf"/>
+  </g>
+  <g transform="translate(384 233)">
+    <rect class="outline blue" width="84" height="51" rx="6" fill="#192f4b"/>
+    <path d="M1 13H83" stroke="#91bfff" stroke-width="2"/>
+    <path class="outline blue" d="M9 7h1m6 0h1m6 0h1"/>
+    <path class="outline green" d="M16 23l10 9-10 9m18-1h18"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="426" y="178">Open WebUI</text>
+    <text x="426" y="314">Codex CLI</text>
+    <text class="note" x="426" y="204">Чат и документы</text>
+    <text class="note" x="426" y="340">Работа с кодом</text>
+  </g>
+
+  <!-- Связи клиентов с данными и локальной моделью -->
+  <path class="outline blue" d="M219 121H351M219 259H351"/>
+  <g class="outline green">
+    <path d="M501 121H566Q582 121 582 137V242Q582 259 566 259H501M582 190H657l-10-9m10 9-10 9"/>
+    <circle cx="582" cy="190" r="4" fill="#72e7cf"/>
+  </g>
+
+  <!-- Сервер модели -->
+  <rect x="683" y="92" width="281" height="257" rx="18" fill="#10343e" stroke="#276361"/>
+  <g class="outline green" transform="translate(781 123)">
+    <path d="M0 28v30l42 21 42-21V28" fill="#155258"/>
+    <path d="M0 43l42 21 42-21M0 28l42 21 42-21M42 49v30"/>
+    <path d="M0 28l42-21 42 21-42 21Z" fill="#1c6866"/>
+    <path d="M27 28l15-8 15 8-15 8Z" fill="#72e7cf"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="824" y="244" style="font-size:30px">Ollama</text>
+    <text class="note" x="824" y="274">Языковая модель</text>
+    <text class="note" x="824" y="314" style="fill:#72e7cf">CPU · NVIDIA · Vulkan</text>
+  </g>
+
+  <!-- Сетевые функции подключаются отдельно -->
+  <path d="M36 375H964" stroke="#526074" stroke-dasharray="6 6"/>
+  <g class="outline amber" transform="translate(60 433)">
+    <circle r="23"/>
+    <ellipse rx="10" ry="23"/>
+    <path d="M-23 0H23M-20-11H20M-20 11H20"/>
+  </g>
+  <text class="heading" x="103" y="428" style="fill:#ffcc85">ИНТЕРНЕТ</text>
+  <text class="note" x="103" y="455">По выбору</text>
+  <g class="outline amber">
+    <circle cx="310" cy="427" r="14"/>
+    <path d="M321 438l13 13M650 412l12 40 6-15 16-6Z"/>
+  </g>
+  <text x="356" y="428">SearXNG</text>
+  <text class="note" x="356" y="455">Поисковые системы</text>
+  <text x="705" y="428">Playwright MCP</text>
+  <text class="note" x="705" y="455">Внешние сайты</text>
+</svg>

@@ -1,0 +1,14 @@
+qwen35-27b|qwen3.5:27b|docker.io/evgenzt/ollama-qwen35-27b:latest|~17 ГБ
+qwen35-27b-abliterated|huihui_ai/qwen3.5-abliterated:27b|docker.io/evgenzt/ollama-qwen35-27b-abliterated:latest|~17 ГБ
+qwen35-9b|qwen3.5:9b|docker.io/evgenzt/ollama-qwen35-9b:latest|~6,6 ГБ
+qwen35-9b-abliterated|huihui_ai/qwen3.5-abliterated:9b|docker.io/evgenzt/ollama-qwen35-9b-abliterated:latest|~6,6 ГБ
+deepseek-r1-14b|deepseek-r1:14b|docker.io/evgenzt/ollama-deepseek-r1-14b:latest|~9 ГБ
+deepseek-r1-14b-abliterated|huihui_ai/deepseek-r1-abliterated:14b|docker.io/evgenzt/ollama-deepseek-r1-14b-abliterated:latest|~9 ГБ
+gpt-oss-20b|gpt-oss:20b|docker.io/evgenzt/ollama-gpt-oss-20b:latest|~14 ГБ
+qwen4-35b-a3b|qwen4:35b-a3b-q4_K_M|docker.io/evgenzt/ollama-qwen4-35b-a3b:latest|~37 ГБ
+qwen4-35b-a3b-obliterated|robit/qwen4-35b-a3b-obliterated:latest|docker.io/evgenzt/ollama-qwen4-35b-a3b-obliterated:latest|~37 ГБ
+qwen38-flash-next-coder-iq1-m|qwen38-flash-next-coder:iq1-m|docker.io/evgenzt/ollama-qwen38-flash-next-coder-iq1-m:latest|~58,4 ГБ
+qwen25-coder-14b|qwen2.5-coder:14b-instruct-q4_K_M|docker.io/evgenzt/ollama-qwen25-coder-14b:latest|~9 ГБ
+qwen3-coder-30b|qwen3-coder:30b-a3b-q4_K_M|docker.io/evgenzt/ollama-qwen3-coder-30b:latest|~19 ГБ
+inkling-2-mini-q4|robit/inkling-2-mini:q4-k-m|docker.io/evgenzt/ollama-inkling-2-mini-q4:latest|~17 ГБ
+muse-glimmer-1.5-q4|muse-glimmer-1.5:30b-q4_K|docker.io/evgenzt/ollama-muse-glimmer-1.5-q4:latest|~19,2 ГБ (GGUF Q4_K)

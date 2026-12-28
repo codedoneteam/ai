@@ -1,0 +1,13 @@
+model = "qwen3.5:27b"
+model_provider = "ollama_local"
+approval_policy = "on-request"
+
+# Codex выполняется в отдельном контейнере с доступом на запись к /workspace.
+# В контейнер не передаются Docker socket, приватные SSH-ключи и каталог HOME хоста.
+sandbox_mode = "danger-full-access"
+
+[model_providers.ollama_local]
+name = "Ollama (selected local model)"
+base_url = "http://ollama:11434/v1"
+wire_api = "responses"
+requires_openai_auth = false

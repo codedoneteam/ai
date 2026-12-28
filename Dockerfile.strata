@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1
+# Linux/AMD64 + NVIDIA. The model is embedded outside Strata's writable /data.
+FROM --platform=$BUILDPLATFORM docker.io/library/alpine:3.22 AS model
+RUN apk add --no-cache ca-certificates aria2
+ARG MODEL_URL=https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/resolve/916bf4e6737f6e99751310a7d4c569f21da516aa/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+ARG MODEL_SHA256=ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91
+ARG MODEL_FILE=Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+RUN mkdir -p /model && \
+    aria2c --max-connection-per-server=8 --split=8 --min-split-size=16M --max-tries=5 \
+      --dir=/model --out="$MODEL_FILE" "$MODEL_URL" && \
+    echo "$MODEL_SHA256  /model/$MODEL_FILE" | sha256sum -c -
+ARG DRAFT_URL=https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/resolve/916bf4e6737f6e99751310a7d4c569f21da516aa/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+ARG DRAFT_SHA256=f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2
+ARG DRAFT_FILE=dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+RUN if [ -n "$DRAFT_URL" ]; then \
+      aria2c --max-connection-per-server=8 --split=8 --min-split-size=16M --max-tries=5 \
+        --dir=/model --out="$DRAFT_FILE" "$DRAFT_URL" && \
+      echo "$DRAFT_SHA256  /model/$DRAFT_FILE" | sha256sum -c -; \
+    fi
+
+FROM ghcr.io/niko1221/strata:0.2.40-cuda13
+ARG MODEL_FAMILY=glimmer
+ARG MODEL_BUILD=INT4-Q4_K
+COPY --from=model /model/ /opt/aiu/models/
+ENV FAMILY=$MODEL_FAMILY MODEL=$MODEL_BUILD MODEL_PATH=/opt/aiu/models \
+    VISION=off DRAFTING=auto GLIMMER_SUFFIX=1
+# For Glimmer, the launcher's --mtp on selects its DFlash-2 sidecar.
+RUN sed -i '/^set -- launch --no-tui --access lan --port "\$PORT" --data-dir \/data\/Strata-data$/a if [ "${FAMILY:-}" = glimmer ]; then set -- "$@" --mtp on; fi' /opt/strata/entrypoint.sh && \
+    grep -Fq 'then set -- "$@" --mtp on; fi' /opt/strata/entrypoint.sh
+LABEL org.opencontainers.image.title="Strata + single model" \
+      ai.model.family="$MODEL_FAMILY" ai.model.variant="$MODEL_BUILD"

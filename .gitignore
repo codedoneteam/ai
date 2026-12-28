@@ -1,0 +1,9 @@
+# Частные настройки run.sh, ключи и секреты — НЕ попадать в git.
+.runtime-settings/
+honcho-data/
+.gitea/
+workspace/*
+!workspace/.gitkeep
+*.log
+.DS_Store
+funes-data/

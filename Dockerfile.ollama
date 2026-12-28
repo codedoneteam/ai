@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1
+# One model per image. All weights are downloaded at image build time.
+ARG OLLAMA_IMAGE=ollama/ollama:latest
+FROM --platform=$BUILDPLATFORM ${OLLAMA_IMAGE} AS modelstore
+ARG MODEL
+ENV OLLAMA_MODELS=/opt/ollama/models \
+    OLLAMA_HOST=127.0.0.1:11434
+RUN set -eu; \
+    test -n "$MODEL" || { echo 'Missing --build-arg MODEL=...'; exit 2; }; \
+    mkdir -p "$OLLAMA_MODELS"; \
+    ollama serve > /tmp/ollama-build.log 2>&1 & \
+    server_pid=$!; \
+    trap 'kill "$server_pid" 2>/dev/null || true' EXIT; \
+    attempts=0; \
+    until ollama list >/dev/null 2>&1; do \
+      attempts=$((attempts + 1)); \
+      if [ "$attempts" -ge 120 ]; then cat /tmp/ollama-build.log; exit 1; fi; \
+      sleep 2; \
+    done; \
+    ollama pull "$MODEL"; \
+    ollama show "$MODEL" >/dev/null; \
+    ollama list; \
+    kill "$server_pid" 2>/dev/null || true; \
+    wait "$server_pid" 2>/dev/null || true; \
+    rm -f /tmp/ollama-build.log
+
+FROM ${OLLAMA_IMAGE}
+ARG MODEL
+LABEL org.opencontainers.image.title="Ollama + single model" \
+      ai.model="$MODEL"
+ENV OLLAMA_MODELS=/opt/ollama/models \
+    OLLAMA_HOST=0.0.0.0:11434
+COPY --from=modelstore /opt/ollama/models/ /opt/ollama/models/
+EXPOSE 11434
+ENTRYPOINT ["/bin/ollama"]
+CMD ["serve"]
